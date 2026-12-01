@@ -896,13 +896,15 @@ describe Patron::Session, :session do
       expect(response.body).to include('CN=patron-test-client')
     end
 
-    it "raises ClientCertificateError for an encrypted key from memory without its password, rather than crash" do
+    # Which libcurl error it is depends on the version: CURLE_SSL_CERTPROBLEM (a ClientCertificateError)
+    # for most, another code on Ubuntu's 8.5 and Homebrew's. What matters is that it raises instead of crashing
+    it "raises for an encrypted key from memory without its password, rather than crash" do
       skip "libcurl's GnuTLS backend does not take them from memory" if gnutls
       @session.client_cert = File.read(File.join(certs, 'client_cert.pem'))
       @session.client_key = File.read(File.join(certs, 'client_key.pem'))
-      expect { @session.get("/peercert") }.to raise_error(Patron::ClientCertificateError)
+      expect { @session.get("/peercert") }.to raise_error(Patron::Error, /private key|key file|PEM/i)
       expect { @session.request(:get, "/peercert", {}, client_key: nil, client_cert: File.read(File.join(certs, 'client_key.pem'))) }
-        .to raise_error(Patron::ClientCertificateError)
+        .to raise_error(Patron::Error, /private key|key file|PEM/i)
     end
 
     it "refuses a client certificate or key from memory with libcurl's GnuTLS backend, which would leave them out" do

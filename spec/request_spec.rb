@@ -149,7 +149,9 @@ describe Patron::Request, :unit do
 
     [request.inspect, session.inspect, session.build_request(:get, "/x").inspect].each do |shown|
       expect(shown).not_to include("s3cret", "cHc=", "sid=abc", "urlpw", "proxypw", "token")
-      expect(shown).to include('"X-Other" => "shown"', '"Authorization" => "[REDACTED]"', "pu:[REDACTED]@proxy:3128")
+      # Ruby 3.3 prints a Hash as {"a"=>"b"}, 3.4 as {"a" => "b"}
+      expect(shown).to match(/"X-Other" ?=> ?"shown"/).and match(/"Authorization" ?=> ?"\[REDACTED\]"/)
+      expect(shown).to include("pu:[REDACTED]@proxy:3128")
     end
     expect(request.inspect).to include('url="https://user:[REDACTED]@example.com/x"')
     expect(session.inspect).to include('base_url="https://[REDACTED]@example.com/"')
