@@ -64,6 +64,7 @@ jobs:
         PATRON_EXAMPLE_TIMEOUT: "30"
 
   faraday-integration:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     name: Faraday's integration specs with the Patron adapter
     runs-on: ubuntu-latest
     timeout-minutes: 10
