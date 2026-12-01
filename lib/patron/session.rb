@@ -158,9 +158,9 @@ module Patron
     end
 
     # @param pem [String, nil] the PEM text of one or more CA certificates. Clears #cert_store unless nil
-    # @raise [ArgumentError] for a String with no PEM certificate in it - a path (which goes to
+    # @raise [ArgumentError] for a Pathname, or a String with no PEM certificate in it - a path (which goes to
     #   #cert_bundle_path= or #cert_directory_path=), DER or anything else
-    # @raise [TypeError] for anything but a String, such as a Pathname or an OpenSSL::X509::Store
+    # @raise [TypeError] for anything but a String or a Pathname, such as an OpenSSL::X509::Store
     def cert_bundle=(pem)
       @cert_bundle = trusted_ca_source(TLSChecks.cert_bundle(pem))
     end

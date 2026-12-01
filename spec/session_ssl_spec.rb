@@ -484,7 +484,7 @@ describe Patron::Session, :session do
 
     it "refuses a cert_bundle that is not a String, pointing at what takes it" do
       expect { @session.cert_bundle = 42 }.to raise_error(TypeError, /PEM text.*not Integer.*cert_bundle_path.*cert_directory_path.*cert_store/)
-      expect { @session.cert_bundle = Pathname(ca_file) }.to raise_error(TypeError, /give the path ".*cacert\.pem" to cert_bundle_path/)
+      expect { @session.cert_bundle = Pathname(ca_file) }.to raise_error(ArgumentError, /not a path - give ".*cacert\.pem" to cert_bundle_path/)
       expect { @session.cert_bundle = OpenSSL::X509::Store.new }.to raise_error(TypeError, /cert_store=/)
     end
 

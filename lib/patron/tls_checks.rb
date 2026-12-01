@@ -18,14 +18,14 @@ module Patron
     module_function
 
     # @param value [String, nil] the PEM text of one or more CA certificates
-    # @raise [TypeError] for anything but a String or nil
-    # @raise [ArgumentError] for a String without a PEM certificate in it
+    # @raise [TypeError] for anything but a String, a Pathname or nil
+    # @raise [ArgumentError] for a Pathname, or a String without a PEM certificate in it
     def cert_bundle(value)
       return value if value.nil?
       check_not_a_store(:cert_bundle, value)
       if value.respond_to?(:to_path)
-        raise TypeError, "cert_bundle takes the PEM text of CA certificates as a String, not #{value.class} - " \
-                         "give the path #{value.to_path.inspect} to cert_bundle_path"
+        raise ArgumentError, "cert_bundle takes the PEM text of CA certificates, not a path - " \
+                             "give #{value.to_path.inspect} to cert_bundle_path"
       end
       unless value.is_a?(String)
         raise TypeError, "cert_bundle takes the PEM text of one or more CA certificates " \

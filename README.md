@@ -206,11 +206,12 @@ They are Session attributes, `Session.new` keywords and per-request options alik
 | `ssl_key_password` | the password of an encrypted key | `"secret"` | `CURLOPT_KEYPASSWD` |
 
 What is plainly meant for another attribute raises as soon as it is assigned, not on the first
-request. `cert_bundle` raises `TypeError` for anything but a String, and `ArgumentError` for a String
-with no PEM certificate in it - a path to a file or a directory (pointing at `cert_bundle_path` or
+request. A path given where the certificate itself goes raises `ArgumentError`, whether it is a String or a
+Pathname. `cert_bundle` raises `TypeError` for anything but a String or a Pathname, and `ArgumentError`
+for a String with no PEM certificate in it - a path to a file or a directory (pointing at `cert_bundle_path` or
 `cert_directory_path`), DER (with how to convert it: `OpenSSL::X509::Certificate.new(der).to_pem`) or
 anything else. `cert_bundle_path` and `cert_directory_path` raise `ArgumentError` for PEM text, and
-`client_cert` and `client_key` for a path to an existing file. Whether a path exists is left to libcurl.
+`client_cert` and `client_key` for a Pathname or a path to an existing file. Whether a path exists is left to libcurl.
 
 ## Streaming responses
 
