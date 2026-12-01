@@ -1,14 +1,14 @@
 # frozen_string_literal: true
 
-# The positional-argument forms of the 0.x API, kept for the 1.0 line so that webmock's
-# adapter and sniffer's wrapper keep working while they move to keywords. Each form warns
-# once. Everything about this lives here on purpose, bar the one line in Session#request: to drop
-# it in 1.1, delete this file, its require in session.rb, that line and spec/compat_spec.rb.
-# See https://github.com/toland/patron/issues/209
+# The positional-argument forms of the 0.x API, kept so that webmock's adapter and sniffer's
+# wrapper keep working while they move to keywords. Each form warns once. Everything about them
+# lives here on purpose, bar the one line in Session#request: to drop them, delete SessionArguments,
+# ResponseArguments, hash_to_keywords and deprecated with the prepends at the bottom, that line,
+# and spec/compat_spec.rb. See https://github.com/toland/patron/issues/209
 #
 # The old names of renamed attributes (RENAMED_ATTRIBUTES) live here too, and outlive the
-# positional forms: they keep working as Session and Request readers and writers, as keywords
-# to Session.new and Request.new and as request options, and each warns once
+# positional forms - this file stays for them: they keep working as Session and Request readers
+# and writers, as keywords to Session.new and Request.new and as request options, and each warns once
 module Patron
   module Compat
     # The old name of each renamed attribute, with its new one
@@ -24,7 +24,7 @@ module Patron
     def self.deprecated(form, replacement, uplevel: 2)
       return if warned[form]
       warned[form] = true
-      warn "Patron: #{form} is deprecated and will be removed in Patron 1.1, use #{replacement} instead (https://github.com/toland/patron/issues/209)", uplevel: uplevel
+      warn "Patron: #{form} is deprecated and will be removed in a future release, use #{replacement} instead (https://github.com/toland/patron/issues/209)", uplevel: uplevel
     end
 
     # A renamed attribute is reached through Session and Request from several places, so the warning
