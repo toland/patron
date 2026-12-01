@@ -58,8 +58,13 @@ module Faraday
     # A timeout while connecting raises TimeoutError, as with most adapters other than Net::HTTP's.
     # Cookies, when the block turns them on, are kept per Session, and so per pooled connection.
     #
-    # `ssl.cert_store` is honoured, although libcurl can not take an OpenSSL::X509::Store and the store
-    # can not be asked which certificates it holds. Before the first request to a host the adapter
+    # `ssl.cert_store` can be what libcurl takes natively: the path of a PEM bundle of CA certificates,
+    # the path of a directory of them (hashed, as `openssl rehash` leaves it), or the PEM text of the
+    # bundle. That is the way to go when you have the CAs at hand, and the same as `ca_file`/`ca_path`.
+    #
+    # An OpenSSL::X509::Store works too, if you really have to, although libcurl can not take one and
+    # Ruby can not list what a store holds (one filled with add_path or set_default_paths only looks
+    # certificates up while it verifies). Before the first request to a host the adapter
     # connects and shakes hands with it, without verifying and without sending anything, and verifies
     # the certificates the server presented against the store in Ruby. The certificates the store
     # vouched for them with (its CA, and any intermediates it supplied) then go to libcurl as the only
@@ -209,6 +214,7 @@ module Faraday
         ssl = env.ssl
         return unless env.url.scheme == "https" && ssl&.cert_store
         return if ssl.verify == false || verify_none?(ssl.verify_mode) || ssl.ca_file || ssl.ca_path
+        return if ca_source?(ssl.cert_store)
 
         ssl.cert_store
       end
@@ -331,6 +337,7 @@ module Faraday
           options[:ssl_verify_hostname] = false if ssl.verify_hostname == false
           options[:cacert] = ssl.ca_file.to_s if ssl.ca_file
           options[:capath] = ssl.ca_path.to_s if ssl.ca_path
+          ca_source_options(ssl.cert_store, options) if ca_source?(ssl.cert_store) && !ssl.ca_file && !ssl.ca_path
         end
 
         client_cert(ssl.client_cert, options)
@@ -338,6 +345,25 @@ module Faraday
 
         version = ssl.min_version || ssl.version
         options[:ssl_version] = tls_version(version) if version
+      end
+
+      # A cert_store libcurl can take as it is, as opposed to an OpenSSL::X509::Store
+      def ca_source?(store)
+        store.is_a?(String) || store.is_a?(Pathname)
+      end
+
+      # PEM text goes to libcurl from memory, a directory as its CA path, anything else as its CA file
+      def ca_source_options(store, options)
+        if pem?(store)
+          options[:cacert_blob] = store
+        elsif File.directory?(store)
+          options[:capath] = store.to_s
+        elsif File.file?(store)
+          options[:cacert] = store.to_s
+        else
+          raise ArgumentError, "ssl.cert_store #{store.to_s.inspect} is neither a CA bundle, nor a directory of CAs, " \
+                               "nor PEM text"
+        end
       end
 
       def verify_none?(verify_mode)

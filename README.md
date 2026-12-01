@@ -342,13 +342,18 @@ Options Faraday sets on the connection or the request take precedence over the b
 idle Sessions are kept (`f.adapter :patron, max_idle_sessions: 32` for more), and cookies, if you
 turn them on in the block, are kept per Session.
 
-`ssl.cert_store` works, although libcurl can't take an `OpenSSL::X509::Store` and the store can't be
-asked what it holds: the first request to a host costs an extra handshake, in which the adapter fetches
-the server's certificates without sending anything and verifies them against the store in Ruby. The CA
-the store vouched for them with then goes to libcurl as the only one it trusts, and libcurl verifies
-the request's connection against it as usual, host name included. This works for stores filled with
-`add_cert`, `add_file`, `add_path` and `set_default_paths` alike. If `ca_file` or `ca_path` is given
-too, those are used instead.
+`ssl.cert_store` takes what libcurl takes natively - the path of a PEM bundle of CAs, the path of a
+directory of hashed CAs, or the PEM text of a bundle - the same as `ca_file` and `ca_path`. If you
+build an `OpenSSL::X509::Store` from files, pass those files instead.
+
+Passing the store itself works too, if you really have to, but it costs more. libcurl can't take an
+`OpenSSL::X509::Store`, and Ruby has no way to list what a store holds; a store filled with `add_path`
+or `set_default_paths` only looks certificates up while it verifies. So before the first request to
+a host the adapter fetches the server's certificates in a handshake of its own, sending nothing, and
+lets the store verify them in Ruby - its CRLs, flags and `verify_callback` included. The CA the store
+vouched for them with then goes to libcurl as the only one it trusts, and libcurl verifies the
+request's connection against it as usual, host name included. If `ca_file` or `ca_path` is given too,
+those are used instead.
 
 What the adapter can't do: `ssl.max_version`, `ssl.ciphers`, `write_timeout`, `bind` and parallel requests. A
 Content-Encoding libcurl doesn't know fails the request, where Net::HTTP would hand over the

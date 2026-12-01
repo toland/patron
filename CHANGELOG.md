@@ -5,7 +5,8 @@
   well as its own. It keeps connections alive with a pool of Sessions, so a Faraday connection can be
   shared by threads and fibers; streams `on_data` as the body arrives, with the status and headers in the
   env; behaves like the Net::HTTP adapter about redirects, timeouts, decompression and proxies; and takes
-  client certificates as OpenSSL objects without writing them to disk. `ssl.cert_store` is honoured: the
+  client certificates as OpenSSL objects without writing them to disk. `ssl.cert_store` takes a CA bundle or
+  directory path or PEM text, as libcurl does natively, and an `OpenSSL::X509::Store` as well: then the
   server's certificates are verified against the store in Ruby, and the CA it vouched for them with is
   what libcurl then verifies the connection against
 * `Session#ssl_verify_hostname = false` accepts a server certificate issued for another host name while

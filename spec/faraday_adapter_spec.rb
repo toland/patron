@@ -454,6 +454,38 @@ describe Faraday::Adapter::Patron do
     end
 
     describe "cert_store" do
+      it "takes the path of a CA bundle, as libcurl does" do
+        expect(connection(https_url, ssl: { cert_store: ca_file }).get('/test').status).to eq(200)
+        expect(connection(https_url, ssl: { cert_store: Pathname(ca_file) }).get('/test').status).to eq(200)
+      end
+
+      it "takes a directory of hashed CA certificates" do
+        Dir.mktmpdir do |dir|
+          cert = OpenSSL::X509::Certificate.new(File.read(ca_file))
+          File.write(File.join(dir, format('%08x.0', cert.subject.hash)), cert.to_pem)
+
+          expect(connection(https_url, ssl: { cert_store: dir }).get('/test').status).to eq(200)
+        end
+      end
+
+      it "takes the PEM text of a CA bundle" do
+        expect(connection(https_url, ssl: { cert_store: File.read(ca_file) }).get('/test').status).to eq(200)
+      end
+
+      it "verifies against nothing else when given a path to another CA" do
+        Dir.mktmpdir do |dir|
+          other = File.join(dir, 'other.pem')
+          File.write(other, File.read(File.join(certs, 'client_ca.pem')))
+
+          expect { connection(https_url, ssl: { cert_store: other }).get('/test') }.to raise_error(Faraday::SSLError)
+        end
+      end
+
+      it "refuses a path that is not there" do
+        expect { connection(https_url, ssl: { cert_store: '/nonexistent/ca.pem' }).get('/test') }
+          .to raise_error(ArgumentError, /cert_store/)
+      end
+
       let(:ca) { OpenSSL::X509::Certificate.new(File.read(ca_file)) }
       let(:store) { OpenSSL::X509::Store.new.tap { |store| store.add_cert(ca) } }
 
