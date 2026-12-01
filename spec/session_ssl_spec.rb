@@ -304,7 +304,14 @@ describe Patron::Session, :session do
   it "verifies against CA certificates given in memory as cert_bundle" do
     @session.insecure = nil
     @session.cert_bundle = File.read(File.join(__dir__, 'support', 'certs', 'cacert.pem'))
-    expect(@session.get("/test").status).to eq(200)
+    begin
+      response = @session.get("/test")
+    rescue Patron::Error => e
+      # libcurl's GnuTLS backend did not take CAs from memory as of 7.88, and that has to be said plainly
+      raise unless e.message.match?(/cert_bundle needs .*\(GnuTLS.* to cert_bundle_path instead/)
+      skip e.message
+    end
+    expect(response.status).to eq(200)
 
     other_ca = File.read(File.join(__dir__, 'support', 'certs', 'client_ca.pem'))
     expect { @session.request(:get, "/test", {}, cert_bundle: other_ca) }.to raise_error(Patron::Error)
@@ -901,9 +908,9 @@ describe Patron::Session, :session do
     it "refuses a client certificate or key from memory with libcurl's GnuTLS backend, which would leave them out" do
       skip "only GnuTLS leaves them out" unless gnutls
       expect { @session.request(:get, "/peercert", {}, client_cert: File.read(File.join(certs, 'client_cert.pem'))) }
-        .to raise_error(Patron::ClientCertificateError, /client_cert needs .* GnuTLS.* to ssl_cert instead/)
+        .to raise_error(Patron::ClientCertificateError, /client_cert needs .*GnuTLS.* to ssl_cert instead/)
       expect { @session.request(:get, "/peercert", {}, client_key: File.read(File.join(certs, 'client_key.pem'))) }
-        .to raise_error(Patron::ClientCertificateError, /client_key needs .* GnuTLS.* to ssl_key instead/)
+        .to raise_error(Patron::ClientCertificateError, /client_key needs .*GnuTLS.* to ssl_key instead/)
     end
 
     it "fails when no client certificate is presented" do
