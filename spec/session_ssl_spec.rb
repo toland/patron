@@ -698,6 +698,25 @@ describe Patron::Session, :session do
       expect { Patron::Request.new(client_key: Pathname(cert_file)) }.to raise_error(ArgumentError, /to ssl_key/)
     end
 
+    it "refuses a CA path, a client certificate or a key that is neither a String nor a Pathname" do
+      expect { @session.cert_bundle_path = 42 }
+        .to raise_error(TypeError, /cert_bundle_path takes the path to a PEM file of CA certificates as a String or a Pathname, not Integer/)
+      expect { @session.cert_directory_path = :certs }.to raise_error(TypeError, /cert_directory_path takes .* not Symbol/)
+      expect { @session.client_cert = 42 }.to raise_error(TypeError, /client_cert takes the client certificate .* as a String, not Integer/)
+      expect { Patron::Request.new(client_key: 42) }.to raise_error(TypeError, /client_key takes the private key/)
+      expect(@session).not_to receive(:handle_request)
+      expect { @session.request(:get, "/test", {}, cert_bundle_path: 42) }.to raise_error(TypeError)
+    end
+
+    it "tells a path from a PKCS#12 client_cert whichever comes first, it or ssl_cert_type" do
+      Dir.chdir(certs) do
+        expect { Patron::Session.new(ssl_cert_type: "P12", client_cert: "client.p12") }.to raise_error(ArgumentError, /to ssl_cert/)
+        expect { Patron::Session.new(client_cert: "client.p12", ssl_cert_type: "P12") }.to raise_error(ArgumentError, /to ssl_cert/)
+      end
+      p12 = File.binread(File.join(certs, 'client.p12'))
+      expect(Patron::Session.new(client_cert: p12).client_cert).to eq(p12)
+    end
+
     it "takes the certificate and key themselves as client_cert and client_key, PEM or PKCS#12" do
       @session.client_cert = File.read(File.join(certs, 'client_cert.pem'))
       @session.client_key = File.read(File.join(certs, 'client_key.pem'))

@@ -56,13 +56,16 @@ module Patron
 
     # @param name [Symbol] :cert_bundle_path or :cert_directory_path
     # @param value [String, Pathname, nil]
-    # @raise [TypeError] for an OpenSSL::X509::Store
+    # @raise [TypeError] for anything but a String, a Pathname or nil, an OpenSSL::X509::Store among them
     # @raise [ArgumentError] for PEM text instead of a path
     def ca_path(name, value)
       return value if value.nil?
       check_not_a_store(name, value)
+      what = name == :cert_directory_path ? "a directory of hashed CA certificates" : "a PEM file of CA certificates"
+      unless value.is_a?(String) || value.respond_to?(:to_path)
+        raise TypeError, "#{name} takes the path to #{what} as a String or a Pathname, not #{value.class}"
+      end
       if value.to_s.b.match?(PEM_ANYTHING)
-        what = name == :cert_directory_path ? "a directory of hashed CA certificates" : "a PEM file of CA certificates"
         raise ArgumentError, "#{name} takes the path to #{what}, not PEM text - give the PEM text to cert_bundle"
       end
       value
