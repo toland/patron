@@ -339,6 +339,12 @@ or, for every Bundler-driven install:
 
     $ bundle config build.patron --with-curl-dir=$(brew --prefix curl)
 
+In a checkout of this repository, `bundle exec rake compile && bundle exec ruby script/smoke` is a
+one-second check of whichever libcurl you have just built against: it loads the extension, maps a refused
+connection, reads a streamed body in small pieces (which is what makes a transfer pause and resume) and
+does it all again in a forked child. Useful for a libcurl the suite never gets run against - one you built
+yourself, or the one your distro ships. `bundle exec rake` is still the real coverage.
+
 The SecureTransport backend of the macOS system libcurl cannot load PEM client certificates,
 and [older versions of it crash](https://github.com/curl/curl/issues/788) when doing HTTPS in a forked
 subprocess, so the Homebrew libcurl is the better choice on macOS.
