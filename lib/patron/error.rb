@@ -44,6 +44,10 @@ module Patron
   # Gets raised when the response body grew past Session#download_byte_limit.
   class DownloadLimitExceeded < Aborted; end
 
+  # Gets raised when Session#cert_store refuses the certificates the server presented, or libcurl
+  # could not report them for the store to look at. Nothing has been sent to the server.
+  class CertificateVerificationError < Error; end
+
   # Gets raised when the client certificate or its private key could not be used,
   # for example when the key password is wrong or the certificate file is missing.
   class ClientCertificateError < Error; end

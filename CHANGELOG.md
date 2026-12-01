@@ -6,13 +6,17 @@
   shared by threads and fibers; streams `on_data` as the body arrives, with the status and headers in the
   env; behaves like the Net::HTTP adapter about redirects, timeouts, decompression and proxies; and takes
   client certificates as OpenSSL objects without writing them to disk. `ssl.cert_store` takes a CA bundle or
-  directory path or PEM text, as libcurl does natively, and an `OpenSSL::X509::Store` as well: then the
-  server's certificates are verified against the store in Ruby, and the CA it vouched for them with is
-  what libcurl then verifies the connection against
+  directory path or PEM text, as libcurl does natively, and an `OpenSSL::X509::Store` as well, which
+  becomes the Session's `cert_store`
 * `Session#ssl_verify_hostname = false` accepts a server certificate issued for another host name while
   still verifying its CA (libcurl's `CURLOPT_SSL_VERIFYHOST`)
 * `Session#capath`, a directory of CA certificates (`CURLOPT_CAPATH`)
 * `Session#cacert_blob`, the CA certificates themselves rather than a file of them (`CURLOPT_CAINFO_BLOB`)
+* `Session#cert_store`, an `OpenSSL::X509::Store` to verify servers with, for when there are no CA files
+  to give. The store verifies the certificates the server presents in a handshake of its own before the
+  first request to a host, and libcurl then trusts only the CA the store vouched for them with; a store
+  that refuses raises `Patron::CertificateVerificationError` before anything is sent. `cert_store` and
+  `cacert`/`capath`/`cacert_blob` are the two ways to name the CAs to trust, and assigning one clears the other
 * `Session#peer_certificates(url)` returns the certificates a server presents in the TLS handshake,
   unverified, without sending a request (`CURLOPT_CONNECT_ONLY` with `CURLOPT_CERTINFO`)
 * `Session#ssl_cert_blob` and `#ssl_key_blob` take the client certificate and key themselves instead of

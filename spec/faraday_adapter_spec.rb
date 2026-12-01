@@ -505,7 +505,7 @@ describe Faraday::Adapter::Patron do
       end
 
       it "rejects a certificate the store does not vouch for, without sending the request" do
-        expect_any_instance_of(::Patron::Session).not_to receive(:request)
+        expect_any_instance_of(::Patron::Session).not_to receive(:handle_request)
         conn = connection(https_url, ssl: { cert_store: OpenSSL::X509::Store.new })
 
         expect { conn.get('/test') }.to raise_error(Faraday::SSLError, /cert_store/)
@@ -524,14 +524,22 @@ describe Faraday::Adapter::Patron do
         expect(connection(url, ssl: { cert_store: store, verify_hostname: false }).get('/test').status).to eq(200)
       end
 
-      it "asks the store once per host, and again when the CA it gave no longer verifies the server" do
-        conn = connection(https_url, ssl: { cert_store: store })
-        expect_any_instance_of(::Patron::Session).to receive(:peer_certificates).twice.and_call_original
+      it "hands a store to the Session as its cert_store, and a path to libcurl" do
+        seen = []
+        allow_any_instance_of(::Patron::Session).to receive(:request).and_wrap_original do |original, *args, **options|
+          seen << options.slice(:cert_store, :cacert)
+          original.call(*args, **options)
+        end
 
-        2.times { expect(conn.get('/test').status).to eq(200) }
-        # As if the server had moved to a certificate from another CA in the store
-        conn.builder.app.instance_variable_get(:@store_cas)[store]["localhost:#{HTTPS_PORT}"] = File.read(File.join(certs, 'client_ca.pem'))
-        expect(conn.get('/test').status).to eq(200)
+        expect(connection(https_url, ssl: { cert_store: store }).get('/test').status).to eq(200)
+        expect(connection(https_url, ssl: { cert_store: ca_file }).get('/test').status).to eq(200)
+        expect(seen).to eq([{ cert_store: store }, { cacert: ca_file }])
+      end
+
+      it "lets a store from Faraday replace a CA file from the configuration block" do
+        conn = connection(https_url, ssl: { cert_store: OpenSSL::X509::Store.new }) { |session| session.cacert = ca_file }
+
+        expect { conn.get('/test') }.to raise_error(Faraday::SSLError, /cert_store/)
       end
 
       it "presents the client certificate in the handshake that fetches the server's certificates" do
