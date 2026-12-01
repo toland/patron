@@ -1,0 +1,2 @@
+--require ./spec/faraday_integration/helper
+--format documentation

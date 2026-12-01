@@ -31,3 +31,20 @@ end
 
 task :default => [:clobber, :compile, :spec]
 task :build => [:clobber] # Make sure no binaries end up in the gem
+
+namespace :faraday do
+  desc "Run Faraday's own integration specs against the Patron adapter (needs httpbin and proxies, see spec/faraday_integration)"
+  task :integration => :compile do
+    version = Gem.loaded_specs.fetch("faraday").version.to_s
+    checkout = "tmp/faraday-#{version}"
+    # Only spec/integration is checked out: everything else these specs use comes from the gem
+    unless File.directory?("#{checkout}/spec/integration")
+      rm_rf checkout
+      sh "git", "clone", "--quiet", "--depth", "1", "--branch", "v#{version}", "--filter=blob:none",
+         "--no-checkout", "https://github.com/lostisland/faraday.git", checkout
+      sh "git", "-C", checkout, "sparse-checkout", "set", "--no-cone", "/spec/integration/"
+      sh "git", "-C", checkout, "checkout", "--quiet"
+    end
+    sh "rspec", "--options", "spec/faraday_integration/.rspec", "#{checkout}/spec/integration"
+  end
+end

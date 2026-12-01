@@ -1,0 +1,355 @@
+# frozen_string_literal: true
+
+require "faraday"
+require "patron"
+
+if Gem::Version.new(Faraday::VERSION) < Gem::Version.new("2.0")
+  raise LoadError, "Patron's Faraday adapter needs Faraday 2.0 or newer, #{Faraday::VERSION} is loaded"
+end
+
+if defined?(Faraday::Patron::VERSION)
+  warn "The faraday-patron gem is loaded as well as Patron's own Faraday adapter, and they define the same " \
+       "Faraday::Adapter::Patron. Remove faraday-patron from your Gemfile: Patron ships the adapter now."
+end
+
+module Faraday
+  class Adapter
+    # The Faraday adapter for Patron, maintained alongside Patron itself. Register it by requiring
+    # `patron/faraday`, then pick it with `f.adapter :patron`:
+    #
+    #   require "patron/faraday"
+    #
+    #   conn = Faraday.new("https://example.com") do |f|
+    #     f.adapter :patron do |session|
+    #       # Any Patron::Session setting Faraday has no option for
+    #       session.http_version = "HTTPv2_TLS"
+    #     end
+    #   end
+    #
+    # Connections are kept alive between requests. A Patron::Session performs one request at a time,
+    # so the adapter keeps a pool of them: a request takes an idle Session or makes a new one, and
+    # gives it back when it is done. A Faraday connection can be shared by threads and by fibers,
+    # each request having a Session of its own. Under a Fiber scheduler requests yield to it while
+    # they wait for the network.
+    #
+    # The block given to `f.adapter` is called with every new Session, before it is used, and sets
+    # the defaults for the requests made with it. Whatever the Faraday request or connection sets
+    # explicitly (timeouts, proxy, SSL options) takes precedence over it.
+    #
+    # What the adapter changes from a plain Patron::Session, so that it behaves like the default
+    # Net::HTTP adapter does:
+    #
+    # * redirects are not followed (`max_redirects` is 0): following them is the job of a middleware
+    # * there is no timeout for the whole transfer. `open_timeout` (60 seconds unless set) bounds
+    #   connecting, and `read_timeout` (60 seconds unless set) bounds the wait for each next piece
+    #   of the response, like Net::HTTP's do. `timeout` sets both
+    # * the response body is decompressed (`automatic_content_encoding`), and its Content-Encoding
+    #   header removed, unless the request asks for a byte range
+    # * a request body without a Content-Type header is sent without one, where libcurl would say
+    #   it is a form
+    # * no proxy is used unless Faraday says so. Faraday reads `http_proxy`, `https_proxy` and
+    #   `no_proxy` itself, and libcurl would otherwise read them a second time and disregard
+    #   `Faraday.ignore_env_proxy`
+    #
+    # Not supported: `ssl.cert_store` (libcurl can not take an OpenSSL::X509::Store: use `ca_file`
+    # or `ca_path`), `ssl.max_version`, `ssl.ciphers`, `ssl.hostname`, `ssl.verify_depth`,
+    # `request.write_timeout`, `request.bind` and parallel requests.
+    class Patron < Faraday::Adapter
+      DEFAULT_OPEN_TIMEOUT = 60
+      DEFAULT_READ_TIMEOUT = 60
+
+      # The libcurl codes of a failed TLS handshake or certificate check
+      SSL_CURL_CODES = [
+        35, # CURLE_SSL_CONNECT_ERROR
+        53, # CURLE_SSL_ENGINE_NOTFOUND
+        54, # CURLE_SSL_ENGINE_SETFAILED
+        58, # CURLE_SSL_CERTPROBLEM
+        59, # CURLE_SSL_CIPHER
+        60, # CURLE_PEER_FAILED_VERIFICATION
+        64, # CURLE_USE_SSL_FAILED
+        66, # CURLE_SSL_ENGINE_INITFAILED
+        77, # CURLE_SSL_CACERT_BADFILE
+        80, # CURLE_SSL_SHUTDOWN_FAILED
+        82, # CURLE_SSL_CRL_BADFILE
+        83, # CURLE_SSL_ISSUER_ERROR
+        90, # CURLE_SSL_PINNEDPUBKEYNOTMATCH
+        91, # CURLE_SSL_INVALIDCERTSTATUS
+        98  # CURLE_SSL_CLIENTCERT
+      ].freeze
+
+      # Under TLS 1.3 the server checks the client certificate after the handshake has completed on
+      # the client's side, so a refused certificate arrives as an alert, or as the connection closing,
+      # on the first read. Errors of the TLS layer on a read or a write are SSL errors, as they are
+      # with Net::HTTP; a connection reset underneath is not. OpenSSL's own errors name "SSL routines"
+      CURLE_SEND_ERROR = 55
+      CURLE_RECV_ERROR = 56
+      TLS_LAYER_ERROR_RE = /SSL routines|\balert\b|\bTLS\b/i
+
+      TLS_VERSIONS = {
+        "TLS1" => "TLSv1_0", "TLS1_0" => "TLSv1_0", "TLSV1" => "TLSv1_0", "TLSV1_0" => "TLSv1_0",
+        "TLS1_1" => "TLSv1_1", "TLSV1_1" => "TLSv1_1",
+        "TLS1_2" => "TLSv1_2", "TLSV1_2" => "TLSv1_2",
+        "TLS1_3" => "TLSv1_3", "TLSV1_3" => "TLSv1_3"
+      }.freeze
+
+      STATUS_LINE_RE = /\A\S+\s+\d{3}\s*(.*?)\s*\z/m
+
+      def initialize(app = nil, opts = {}, &block)
+        super
+        @idle_sessions = []
+        @sessions_lock = Mutex.new
+      end
+
+      def call(env)
+        super
+        connection(env) { |session| perform(session, env) }
+        @app.call(env)
+      end
+
+      # Yields a Session from the pool, or returns one that the caller then owns
+      #
+      # @param env [Faraday::Env]
+      # @return [Patron::Session, Object] the Session, or what the block returned
+      def connection(env)
+        session = @sessions_lock.synchronize { @idle_sessions.pop } || build_connection(env)
+        return session unless block_given?
+
+        begin
+          yield session
+        ensure
+          @sessions_lock.synchronize { @idle_sessions.push(session) }
+        end
+      end
+
+      # Makes a Session with the adapter's defaults and the configuration block applied
+      #
+      # @param _env [Faraday::Env]
+      # @return [Patron::Session]
+      def build_connection(_env)
+        session = ::Patron::Session.new(
+          max_redirects: 0,
+          timeout: 0,
+          connect_timeout: DEFAULT_OPEN_TIMEOUT,
+          read_timeout: DEFAULT_READ_TIMEOUT,
+          automatic_content_encoding: true
+        )
+        @config_block&.call(session)
+        session
+      end
+
+      # Lets go of the idle Sessions, and with them of their connections. The adapter can still be used
+      def close
+        @sessions_lock.synchronize { @idle_sessions.clear }
+      end
+
+      private
+
+      def perform(session, env)
+        headers = env.request_headers.to_hash
+        options = request_options(session, env, headers)
+        decoding = decoding?(session, env, options, headers)
+        if env.stream_response?
+          perform_streaming(session, env, headers, options, decoding)
+        else
+          response = session.request(env.method, env.url.to_s, headers, **options)
+          head = response_headers(response, decoding)
+          head["Content-Length"] = response.body.bytesize.to_s if head.delete("Content-Length") && decoded?(response, decoding)
+          save_response(env, response.status, response.body, head, reason_phrase(response.status_line))
+        end
+      rescue ::Patron::TimeoutError => e
+        raise Faraday::TimeoutError, e
+      rescue ::Patron::Aborted, ::Patron::TooManyRedirects => e
+        raise Faraday::Error, e
+      rescue ::Patron::Error => e
+        raise Faraday::SSLError, e if ssl_error?(e)
+
+        raise Faraday::ConnectionFailed, e
+      end
+
+      # The head is given to the env before the body arrives, so that an on_data callback can look at
+      # the status and the headers, which it gets as its third argument
+      def perform_streaming(session, env, headers, options, decoding)
+        on_data = env.request.on_data
+        received = 0
+        head = content_length = nil
+        stats = session.stream(env.method, env.url.to_s, headers, **options) do |stream|
+          head = response_headers(stream, decoding)
+          # The length of the decompressed body is only known once it has all arrived
+          content_length = head.delete("Content-Length") if decoded?(stream, decoding)
+          env.status = stream.status
+          env.reason_phrase = reason_phrase(stream.status_line)
+          env.response_headers = Utils::Headers.new.update(head)
+          stream.each do |chunk|
+            received += chunk.bytesize
+            on_data.call(chunk, received, env)
+          end
+        end
+        on_data.call(+"", 0, env) if received.zero?
+        head["Content-Length"] = received.to_s if content_length
+        save_response(env, stats.status, +"", head, reason_phrase(stats.status_line))
+      end
+
+      # Only what Faraday sets explicitly is passed, so that the Session's own settings (the adapter's
+      # defaults, and what the configuration block changed) stay in force for everything else
+      def request_options(session, env, headers)
+        options = {}
+        unless env.body.nil?
+          options[:data] = env.body
+          # libcurl gives a request body without a Content-Type the form type, which Net::HTTP no longer
+          # does: an empty header stops it, and is not sent
+          headers["Content-Type"] = "" unless headers.any? { |name, _| name.to_s.casecmp?("Content-Type") }
+        end
+
+        request = env.request
+        if (open_timeout = request_timeout(:open, request))
+          options[:connect_timeout] = open_timeout
+        end
+        if (read_timeout = request_timeout(:read, request))
+          # Patron takes nil for "no limit", where libcurl's convention for its own timeouts is 0
+          options[:read_timeout] = read_timeout.to_f.positive? ? read_timeout : nil
+        end
+
+        if request.proxy
+          options[:proxy] = proxy_url(request.proxy)
+        elsif session.proxy.nil?
+          # An empty proxy stops libcurl from reading the proxy environment variables on its own
+          options[:proxy] = ""
+        end
+
+        # Decompressing a byte range would fail, since it is a piece of the compressed body
+        options[:automatic_content_encoding] = false if headers.any? { |name, _| name.to_s.casecmp?("Range") }
+
+        ssl_options(env.ssl, options) if env.url.scheme == "https" && env.ssl
+        options
+      end
+
+      def ssl_options(ssl, options)
+        if ssl.verify == false || verify_none?(ssl.verify_mode)
+          options[:insecure] = true
+        else
+          options[:insecure] = false if ssl.verify == true
+          options[:ssl_verify_hostname] = false if ssl.verify_hostname == false
+          options[:cacert] = ssl.ca_file.to_s if ssl.ca_file
+          options[:capath] = ssl.ca_path.to_s if ssl.ca_path
+          warn_about_cert_store if ssl.cert_store && !ssl.ca_file && !ssl.ca_path
+        end
+
+        client_cert(ssl.client_cert, options)
+        client_key(ssl.client_key, options)
+
+        version = ssl.min_version || ssl.version
+        options[:ssl_version] = tls_version(version) if version
+      end
+
+      def verify_none?(verify_mode)
+        defined?(OpenSSL::SSL::VERIFY_NONE) && verify_mode == OpenSSL::SSL::VERIFY_NONE
+      end
+
+      # A String is a path, unless it is the certificate itself. Certificates and keys in memory go to
+      # libcurl as they are, without a temporary file
+      def client_cert(cert, options)
+        case cert
+        when nil
+          nil
+        when String, Pathname
+          if pem?(cert)
+            options[:ssl_cert_blob] = cert.to_s
+            options[:ssl_cert_type] = "PEM"
+          else
+            options[:ssl_cert] = cert.to_s
+          end
+        else
+          options[:ssl_cert_blob] = cert.to_pem
+          options[:ssl_cert_type] = "PEM"
+        end
+      end
+
+      def client_key(key, options)
+        case key
+        when nil
+          nil
+        when String, Pathname
+          pem?(key) ? options[:ssl_key_blob] = key.to_s : options[:ssl_key] = key.to_s
+        else
+          options[:ssl_key_blob] = key.respond_to?(:private_to_pem) ? key.private_to_pem : key.to_pem
+        end
+      end
+
+      def pem?(value)
+        value.is_a?(String) && value.include?("-----BEGIN ")
+      end
+
+      def tls_version(version)
+        if version.is_a?(Integer)
+          # OpenSSL::SSL::TLS1_2_VERSION and friends: 0x0301 is TLS 1.0
+          return "TLSv1_#{version - 0x0301}" if (0x0301..0x0304).cover?(version)
+
+          raise ArgumentError, "Unsupported TLS version #{version.inspect}"
+        end
+
+        TLS_VERSIONS.fetch(version.to_s.upcase.delete_prefix(":")) do
+          raise ArgumentError, "Unsupported TLS version #{version.inspect}"
+        end
+      end
+
+      # Faraday has unescaped the credentials, and libcurl unescapes those in a proxy URL
+      def proxy_url(proxy)
+        uri = proxy.uri.dup
+        if proxy.user
+          uri.user = escape_userinfo(proxy.user)
+          uri.password = proxy.password && escape_userinfo(proxy.password)
+        end
+        uri.to_s
+      end
+
+      def escape_userinfo(value)
+        URI.encode_www_form_component(value).gsub("+", "%20")
+      end
+
+      def warn_about_cert_store
+        return if @warned_about_cert_store
+
+        @warned_about_cert_store = true
+        warn "Faraday::Adapter::Patron can not use ssl.cert_store: libcurl verifies certificates against " \
+             "a CA file or directory, so give ssl.ca_file or ssl.ca_path. Its default CA bundle is used instead."
+      end
+
+      # The headers as a Faraday::Utils::Headers takes them, which gives them their usual casing so that
+      # they can be deleted from by name. When libcurl has decompressed the body the headers still
+      # describe the compressed one, so Content-Encoding goes; Net::HTTP does the same
+      def response_headers(response, decoding)
+        headers = Utils::Headers.new.update(response.headers.to_h)
+        headers.delete("Content-Encoding") if decoded?(response, decoding)
+        headers
+      end
+
+      # libcurl decompresses with automatic_content_encoding, and Patron also turns that on when the
+      # request has an Accept-Encoding that includes gzip
+      def decoding?(session, env, options, headers)
+        return false if env.method == :head
+
+        options.fetch(:automatic_content_encoding) { session.automatic_content_encoding } ||
+          headers.any? { |name, value| name.to_s.casecmp?("Accept-Encoding") && value.to_s.include?("gzip") }
+      end
+
+      def decoded?(response, decoding)
+        return false unless decoding
+
+        encoding = response.headers["Content-Encoding"]
+        !encoding.nil? && !Array(encoding).all? { |e| e.to_s.strip.casecmp?("identity") }
+      end
+
+      def reason_phrase(status_line)
+        phrase = status_line.to_s[STATUS_LINE_RE, 1]
+        phrase unless phrase.nil? || phrase.empty?
+      end
+
+      def ssl_error?(error)
+        SSL_CURL_CODES.include?(error.curl_code) ||
+          ([CURLE_SEND_ERROR, CURLE_RECV_ERROR].include?(error.curl_code) && error.message.match?(TLS_LAYER_ERROR_RE))
+      end
+    end
+  end
+end
+
+Faraday::Adapter.register_middleware(patron: Faraday::Adapter::Patron)

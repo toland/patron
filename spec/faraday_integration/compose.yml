@@ -1,0 +1,33 @@
+# Faraday's integration specs locally, the way CI runs them: httpbin and two proxies, and the specs
+# in a container next to them, since the proxies have to reach an HTTPS server the specs start.
+#
+#   docker compose -f spec/faraday_integration/compose.yml run --rm specs
+#   docker compose -f spec/faraday_integration/compose.yml down
+#
+# The services mirror .github/workflows/ci.yml, which mirrors Faraday's own integration-tests.yml
+services:
+  httpbin:
+    image: kennethreitz/httpbin:latest
+  proxy:
+    image: mitmproxy/mitmproxy:12
+    command: mitmdump --set ignore_hosts=.*
+  auth-proxy:
+    image: mitmproxy/mitmproxy:12
+    command: mitmdump --set ignore_hosts=.* --set "proxyauth=user:p@ss word"
+  specs:
+    image: ruby:${RUBY_VERSION:-3.4}
+    depends_on: [httpbin, proxy, auth-proxy]
+    volumes:
+      - ../..:/src:ro
+      - bundle:/usr/local/bundle
+    # A copy, so that the build, the lockfile and the checkout of Faraday stay out of the host's tree
+    command:
+      - sh
+      - -ec
+      - |
+        apt-get update -qq && apt-get install -y -qq libcurl4-openssl-dev >/dev/null
+        rm -rf /work && cp -a /src /work && rm -rf /work/tmp /work/Gemfile.lock /work/lib/patron/session_ext.*
+        cd /work && bundle install --quiet
+        exec bundle exec rake faraday:integration
+volumes:
+  bundle:

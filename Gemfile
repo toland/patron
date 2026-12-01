@@ -13,3 +13,4 @@ gem "yard", "~> 0.9"
 gem "rack", "~> 3.1"
 gem "puma", "~> 8.0"
 gem "async", "~> 2.25" # exercises the Fiber scheduler integration
+gem "faraday", ">= 2.0" # for the adapter in lib/patron/faraday.rb and its specs

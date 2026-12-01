@@ -1,5 +1,18 @@
 ### Unreleased
 
+* Patron ships its Faraday adapter: `require "patron/faraday"` and `f.adapter :patron`. It replaces the
+  `faraday-patron` gem, and is tested against Faraday's own integration specs (httpbin, proxies, TLS) as
+  well as its own. It keeps connections alive with a pool of Sessions, so a Faraday connection can be
+  shared by threads and fibers; streams `on_data` as the body arrives, with the status and headers in the
+  env; behaves like the Net::HTTP adapter about redirects, timeouts, decompression and proxies; and takes
+  client certificates as OpenSSL objects without writing them to disk
+* `Session#ssl_verify_hostname = false` accepts a server certificate issued for another host name while
+  still verifying its CA (libcurl's `CURLOPT_SSL_VERIFYHOST`)
+* `Session#capath`, a directory of CA certificates (`CURLOPT_CAPATH`)
+* `Session#ssl_cert_blob` and `#ssl_key_blob` take the client certificate and key themselves instead of
+  paths to them (`CURLOPT_SSLCERT_BLOB`, `CURLOPT_SSLKEY_BLOB`)
+* `read_timeout` no longer runs out while the request body is still being sent: a slow upload counts as
+  activity, where it used to raise `Patron::TimeoutError` once it took longer than the timeout
 * `Response#headers`, and the headers and trailers of `ResponseStream` and `TransferStats`, are a
   `Patron::Headers` - a Hash whose lookups ignore the case of the header name, since HTTP/2, HTTP/3 and
   Puma 8 send header names lowercase where most other servers capitalize them. The keys stay as they were

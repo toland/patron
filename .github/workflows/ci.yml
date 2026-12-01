@@ -56,6 +56,53 @@ jobs:
         PATRON_SPEC_TIMEOUT: "180"
         PATRON_EXAMPLE_TIMEOUT: "30"
 
+  faraday-integration:
+    name: Faraday's integration specs with the Patron adapter
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The job runs in a container so that the service containers are reachable by name, and so
+    # that the proxies can reach the HTTPS server the specs start, by the job container's hostname.
+    # This is how Faraday runs these specs itself (its .github/workflows/integration-tests.yml), and
+    # spec/faraday_integration/compose.yml does the same locally
+    container: ruby:3.4
+    services:
+      httpbin:
+        image: kennethreitz/httpbin:latest
+      # ignore_hosts makes mitmdump tunnel CONNECT requests instead of intercepting TLS
+      proxy:
+        image: mitmproxy/mitmproxy:12
+        command: mitmdump --set ignore_hosts=.*
+      # The credentials are the ones Faraday's proxy_options_integration_spec.rb expects
+      auth-proxy:
+        image: mitmproxy/mitmproxy:12
+        command: mitmdump --set ignore_hosts=.* --set "proxyauth=user:p@ss word"
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install libcurl
+      run: |
+        apt-get update
+        apt-get -y install libcurl4-openssl-dev
+    - run: bundle install
+    - name: Wait for the services
+      # httpbin and mitmdump are Python apps, and the images have no health checks
+      run: |
+        wait_for() {
+          for attempt in $(seq 1 30); do
+            curl -sf "$@" > /dev/null && return 0
+            sleep 2
+          done
+          echo "Gave up waiting for $*"
+          return 1
+        }
+        wait_for http://httpbin/get
+        wait_for --proxy http://proxy:8080 http://httpbin/get
+        wait_for --proxy http://auth-proxy:8080 --proxy-user 'user:p@ss word' http://httpbin/get
+    - name: Run Faraday's integration specs
+      # Checks out spec/integration of the Faraday release that bundle installed, and runs it with
+      # Faraday.default_adapter = :patron (see spec/faraday_integration/helper.rb)
+      timeout-minutes: 4
+      run: bundle exec rake faraday:integration
+
   werror:
     name: Compile with -Werror on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

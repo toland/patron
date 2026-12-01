@@ -137,6 +137,18 @@ This depends on the TLS library libcurl is built against: with GnuTLS these surf
 Client certificates are tested with the OpenSSL and LibreSSL backends - libcurl's Secure Transport backend
 can't load a PEM certificate from a file at all.
 
+The certificate and key can also be given as they are, with no file on disk, if libcurl's TLS
+backend supports that (OpenSSL does):
+
+```ruby
+sess.ssl_cert_blob = File.read("/path/to/client.pem")
+sess.ssl_key_blob = File.read("/path/to/client_key.pem")
+```
+
+`capath` points libcurl at a directory of CA certificates (as `openssl rehash` leaves it) in addition
+to `cacert`, and `ssl_verify_hostname = false` accepts a certificate issued for another host name
+while still checking who signed it.
+
 ## Streaming responses
 
 `Session#stream` (and `get_stream`, `post_stream`, `put_stream`, `patch_stream`) yields the response as
@@ -288,6 +300,51 @@ end
 Each fiber needs its own `Session`, just like each thread does. `Async::Task#stop` and
 `Task#with_timeout` interrupt a request in flight the same way `Thread#kill` and `Timeout` do, and
 `Session#interrupt` and `SSEClient#close` from another fiber reach the waiting one at once.
+
+## Faraday
+
+Patron comes with its Faraday adapter, which replaces the `faraday-patron` gem (remove that one
+from your Gemfile). It needs Faraday 2:
+
+```ruby
+require "patron/faraday"
+
+conn = Faraday.new("https://example.com") do |f|
+  f.adapter :patron
+end
+```
+
+or `Faraday.default_adapter = :patron` to use it everywhere. Connections are kept alive between
+requests, and one Faraday connection can be shared by threads and fibers: the adapter keeps a pool
+of Sessions and each request takes one of its own. Streaming with `on_data` hands over the body as
+it arrives, and the callback gets the env with the status and the headers already in it.
+
+The adapter behaves like Faraday's default Net::HTTP adapter does: it does not follow redirects,
+`open_timeout` and `read_timeout` are 60 seconds unless set (the read timeout bounds the wait for
+each next piece of the response, not the whole transfer), the body is decompressed, and a proxy is
+only used when Faraday says so - Faraday reads `http_proxy` and friends itself. Anything else a
+Session can do goes in a block, which is called with every new Session:
+
+```ruby
+conn = Faraday.new("https://example.com") do |f|
+  f.adapter :patron do |session|
+    session.http_version = "HTTPv2_TLS"
+    session.download_byte_limit = 50 * 1024 * 1024
+  end
+end
+```
+
+Options Faraday sets on the connection or the request take precedence over the block. What the
+adapter can't do: `ssl.cert_store` (libcurl verifies against a CA file or directory, so use
+`ca_file` or `ca_path`), `ssl.max_version`, `ssl.ciphers`, `write_timeout`, `bind` and parallel
+requests.
+
+Besides its own specs, CI runs Faraday's integration specs - against httpbin, two proxies and an
+HTTPS server of their own - with Patron as the default adapter. To run them locally you need Docker:
+
+```
+docker compose -f spec/faraday_integration/compose.yml run --rm specs
+```
 
 ## Ractors
 
