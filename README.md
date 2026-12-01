@@ -349,6 +349,14 @@ The SecureTransport backend of the macOS system libcurl cannot load PEM client c
 and [older versions of it crash](https://github.com/curl/curl/issues/788) when doing HTTPS in a forked
 subprocess, so the Homebrew libcurl is the better choice on macOS.
 
+One libcurl version is worth avoiding: **8.16.0** ends a paused transfer with `CURLE_AGAIN` ("Socket not
+ready for send/recv") rather than completing it, which breaks every streamed response that is read in
+smaller pieces than libcurl delivers them - `Session#stream`, `get_file` and `SSEClient` with it, since
+reading a part of the body is what pauses the transfer. It is an
+[upstream regression](https://github.com/curl/curl/issues/19334) in that one release, fixed two days later
+in 8.17.0 ("cw-out: fix EAGAIN handling on pause"); 8.15.0 and earlier are fine, and so is everything from
+8.17.0 on. Patron does not work around it, so upgrade libcurl if `Patron.libcurl_version` says 8.16.0.
+
 ## Installation
 
     gem install patron

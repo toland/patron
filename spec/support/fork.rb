@@ -3,12 +3,26 @@
 require 'thread'
 
 class Fork
+  # Every live Fork, so that something which has to leave in a hurry - the watchdog in
+  # support/watchdog.rb - can take the children with it without guessing at the process tree.
+  # pgrep races a child that is still being set up, and an escaped test server holds the stdout
+  # it inherited open, which keeps a CI step alive long after the specs are gone
+  @all = []
+  @all_lock = Mutex.new
+
+  class << self
+    def register(fork) = @all_lock.synchronize { @all << fork }
+    def forget(fork) = @all_lock.synchronize { @all.delete(fork) }
+    def all = @all_lock.synchronize { @all.dup }
+  end
+
   def initialize(&block)
     @mu = Mutex.new
     @cond = ConditionVariable.new
     @pstate = nil
     @pid = Process.fork(&block)
     @killed = false
+    self.class.register(self)
 
     # Start monitoring the PID.
     Thread.new { monitor }
@@ -58,6 +72,7 @@ class Fork
   def monitor
     _, pstate = Process.wait2(@pid)
 
+    self.class.forget(self)
     @mu.synchronize do
       @pstate = pstate
       @cond.broadcast
