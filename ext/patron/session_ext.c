@@ -72,7 +72,9 @@ static VALUE eTooManyRedirects;
 static VALUE eAborted;
 static VALUE eDownloadLimitExceeded;
 static VALUE eClientCertificateError;
+static VALUE eCertificateVerificationError;
 static VALUE eFiberError;
+static VALUE mTLSChecks;
 
 /* Frozen, Ractor-shareable lookup tables exposed as Patron::Request::SSL_VERSIONS and
  * Patron::Request::HTTP_VERSIONS: version name => libcurl constant. */
@@ -87,7 +89,7 @@ static VALUE hHTTPVersions;
   X(ssl_key) X(ssl_key_password) X(cert_bundle_path) X(buffer_size) X(download_byte_limit) \
   X(progress_callback) X(automatic_content_encoding) X(force_ipv4) \
   X(upload_data) X(file_name) X(multipart) X(read_timeout) X(verify_hostname) \
-  X(cert_directory_path) X(client_cert) X(client_key) X(cert_bundle)
+  X(cert_directory_path) X(client_cert) X(client_key) X(cert_bundle) X(cert_store)
 
 #define DECLARE_ID(name) static ID id_##name;
 REQUEST_ATTRIBUTES(DECLARE_ID)
@@ -96,14 +98,16 @@ REQUEST_ATTRIBUTES(DECLARE_ID)
 static ID id_to_path, id_to_s, id_response_class, id_default_response_charset;
 static ID id_read, id_readpartial, id_size, id_pos, id_seek, id_rewind;
 static ID id_get, id_post, id_put, id_patch, id_delete, id_head;
-static ID id_ivar_curl_code, id_raise;
+static ID id_ivar_curl_code, id_raise, id_verify_connection;
 static ID id_url_kw, id_status_kw, id_redirect_count_kw, id_header_data_kw, id_body_kw,
           id_default_charset_kw, id_timings_kw;
 
 struct patron_session {
   /* Lives as long as the Session object */
   VALUE self;                         /* back-pointer for write barriers, never marked */
-  CURLM *multi;
+  CURLM *multi;                       /* the multi handle of the transfer at hand: default_multi or store_multi */
+  CURLM *default_multi;
+  CURLM *store_multi;                 /* cert_store transfers only, so their connections are never shared; made on first use */
   CURL *base;                         /* template; every request is a curl_easy_duphandle() of it */
   CURLSH *share;
   pthread_mutex_t share_locks[CURL_LOCK_DATA_LAST];
@@ -137,6 +141,9 @@ struct patron_session {
   int read_timed_out;
   int connected;                      /* the connection (and TLS) is up, read_timeout runs from here */
   int connect_only;                   /* only connect and shake hands, for the server's certificates */
+  int fresh_connection;               /* a socket was opened since the last prereq_cb */
+  int verify_hostname_off;            /* with cert_store: verify_hostname is false */
+  VALUE cert_store;                   /* the OpenSSL::X509::Store verifying every connection, or nil */
   CURLcode result;
   long head_length;                   /* header_buf bytes up to head-complete; trailers follow */
   size_t redeliver_skip;              /* bytes at the start of the next delivery already handed out */
@@ -177,7 +184,8 @@ static void session_free(void *ptr) {
   if (s->mime) curl_mime_free(s->mime);
   if (s->headers) curl_slist_free_all(s->headers);
   if (s->request_body_file) fclose(s->request_body_file);
-  if (s->multi) curl_multi_cleanup(s->multi);
+  if (s->default_multi) curl_multi_cleanup(s->default_multi);
+  if (s->store_multi) curl_multi_cleanup(s->store_multi);
   if (s->base) curl_easy_cleanup(s->base);
   if (s->share) curl_share_cleanup(s->share);
   for (i = 0; i < CURL_LOCK_DATA_LAST; i++) pthread_mutex_destroy(&s->share_locks[i]);
@@ -198,6 +206,7 @@ static void session_mark(void *ptr) {
   rb_gc_mark_movable(s->read_buf);
   rb_gc_mark_movable(s->owner);
   rb_gc_mark_movable(s->owner_thread);
+  rb_gc_mark_movable(s->cert_store);
   /* libcurl holds RSTRING_PTR() of this one for the whole transfer, and an embedded
    * String keeps its bytes inside the object slot, so it must not be moved. */
   rb_gc_mark(s->upload_data);
@@ -217,6 +226,7 @@ static void session_compact(void *ptr) {
   s->read_buf = rb_gc_location(s->read_buf);
   s->owner = rb_gc_location(s->owner);
   s->owner_thread = rb_gc_location(s->owner_thread);
+  s->cert_store = rb_gc_location(s->cert_store);
 }
 
 static size_t session_memsize(const void *ptr) {
@@ -316,6 +326,15 @@ static void reraise_parked(struct patron_session *s) {
   SESSION_WRITE(s, pending_errinfo, Qnil);
   if (RB_TYPE_P(errinfo, T_OBJECT) && rb_obj_is_kind_of(errinfo, rb_eException)) rb_exc_raise(errinfo);
   rb_jump_tag(tag);
+}
+
+/* An exception made here rather than raised by Ruby code, parked the same way */
+#define PARKED_RAISE 6 /* Ruby's TAG_RAISE; reraise_parked() raises the exception itself */
+static void park_error(struct patron_session *s, VALUE exc) {
+  if (s->pending_tag) return;
+  s->pending_tag = PARKED_RAISE;
+  SESSION_WRITE(s, pending_errinfo, exc);
+  s->interrupt = INTERRUPT_ABORT;
 }
 
 /*----------------------------------------------------------------------------*/
@@ -571,16 +590,6 @@ static int xferinfo_cb(void *userdata, curl_off_t dltotal, curl_off_t dlnow, cur
 
   if (s->interrupt) return 1;
 
-  /* read_timeout bounds the wait for the server, not the connect: connect_timeout does that. The
-   * clock starts once the connection, and the TLS handshake on it, are done */
-  if (!s->connected) {
-    curl_off_t pretransfer = 0;
-    if (curl_easy_getinfo(s->easy, CURLINFO_PRETRANSFER_TIME_T, &pretransfer) == CURLE_OK && pretransfer > 0) {
-      s->connected = 1;
-      s->last_activity = monotonic_now();
-    }
-  }
-
   /* Sending the request body is progress too: a large upload must not run into read_timeout,
    * which bounds the wait for the server. A body sent again after a 307 starts over from 0. */
   if (ulnow != s->last_ulnow) {
@@ -609,6 +618,101 @@ static int xferinfo_cb(void *userdata, curl_off_t dltotal, curl_off_t dlnow, cur
     }
   }
   return 0;
+}
+
+/* The certificates the server presented, as PEM Strings, the server's own first. libcurl
+ * reports each one as a list of "Name:value" fields, of which "Cert:" holds the PEM. */
+static VALUE certificates_from_certinfo(struct patron_session *s) {
+  struct curl_certinfo *certinfo = NULL;
+  VALUE certificates = rb_ary_new();
+  int i;
+
+  if (curl_easy_getinfo(s->easy, CURLINFO_CERTINFO, &certinfo) != CURLE_OK || !certinfo) return certificates;
+
+  for (i = 0; i < certinfo->num_of_certs; i++) {
+    struct curl_slist *field;
+    for (field = certinfo->certinfo[i]; field; field = field->next) {
+      if (strncmp(field->data, "Cert:", 5) == 0) {
+        rb_ary_push(certificates, rb_usascii_str_new_cstr(field->data + 5));
+        break;
+      }
+    }
+  }
+  return certificates;
+}
+
+/* read_timeout bounds the wait for the server, not connecting: connect_timeout does that. Its
+ * clock stops whenever libcurl starts on a new connection - a name lookup, a new socket, for the
+ * first request or for the next hop of a redirect - and starts again in prereq_cb, once the
+ * connection and the TLS handshake on it are up. A reused connection keeps it running. */
+static int resolver_start_cb(void *resolver_state, void *reserved, void *userdata) {
+  struct patron_session *s = userdata;
+  s->connected = 0;
+  return 0;
+}
+
+static int sockopt_cb(void *userdata, curl_socket_t fd, curlsocktype purpose) {
+  struct patron_session *s = userdata;
+  s->connected = 0;
+  s->fresh_connection = 1;
+  return CURL_SOCKOPT_OK;
+}
+
+/* Hands the certificates of the connection just made to TLSChecks.verify_connection, with the
+ * host the URL of this hop names: the request's own, or where a redirect took it */
+static VALUE verify_connection_protected(VALUE ptr) {
+  struct patron_session *s = (struct patron_session *)ptr;
+  char *effective_url = NULL, *scheme = NULL, *host = NULL, *port = NULL;
+  CURLU *url;
+  VALUE argv[6];
+
+  curl_easy_getinfo(s->easy, CURLINFO_EFFECTIVE_URL, &effective_url);
+  url = curl_url();
+  if (url && effective_url && curl_url_set(url, CURLUPART_URL, effective_url, 0) == CURLUE_OK) {
+    curl_url_get(url, CURLUPART_SCHEME, &scheme, 0);
+    curl_url_get(url, CURLUPART_HOST, &host, 0);
+    curl_url_get(url, CURLUPART_PORT, &port, CURLU_DEFAULT_PORT);
+  }
+  argv[0] = s->cert_store;
+  argv[1] = scheme ? rb_str_new_cstr(scheme) : Qnil;
+  argv[2] = host ? rb_str_new_cstr(host) : Qnil;
+  argv[3] = port ? rb_str_new_cstr(port) : Qnil;
+  curl_free(scheme);
+  curl_free(host);
+  curl_free(port);
+  if (url) curl_url_cleanup(url);
+  argv[4] = certificates_from_certinfo(s);
+  argv[5] = s->verify_hostname_off ? Qfalse : Qtrue;
+  return rb_funcallv(mTLSChecks, id_verify_connection, 6, argv);
+}
+
+/* Runs once per connection, after it (and TLS on it) is up and before a request goes out on it.
+ * With a cert_store libcurl verifies nothing itself, so here the store has to vouch for the
+ * certificates of every connection - each hop of a redirect included - or the transfer is
+ * aborted before a byte of the request is sent. */
+static int prereq_cb(void *userdata, char *primary_ip, char *local_ip, int primary_port, int local_port) {
+  struct patron_session *s = userdata;
+  int tag = 0;
+
+  s->connected = 1;
+  s->last_activity = monotonic_now();
+  if (NIL_P(s->cert_store)) return CURL_PREREQFUNC_OK;
+
+  /* A cert_store transfer never reuses a connection: its certificates would be the ones of the hop
+   * before. libcurl should not offer one (see set_cert_store_options), this makes sure */
+  if (!s->fresh_connection) {
+    park_error(s, rb_exc_new_cstr(eCertificateVerificationError,
+                                  "libcurl reused a connection, whose certificates cert_store can not verify"));
+    return CURL_PREREQFUNC_ABORT;
+  }
+  s->fresh_connection = 0;
+
+  rb_protect(verify_connection_protected, (VALUE)s, &tag);
+  if (tag) {
+    park_exception(s, tag);
+    return CURL_PREREQFUNC_ABORT;
+  }
+  return CURL_PREREQFUNC_OK;
 }
 
 struct debug_args {
@@ -672,15 +776,17 @@ static void init_handles(struct patron_session *s) {
   for (i = 0; i < CURL_LOCK_DATA_LAST; i++) pthread_mutex_init(&s->share_locks[i], NULL);
 
   s->share = curl_share_init();
-  s->multi = curl_multi_init();
+  s->default_multi = curl_multi_init();
+  s->store_multi = NULL;
   s->base = curl_easy_init();
-  if (!s->share || !s->multi || !s->base) {
+  if (!s->share || !s->default_multi || !s->base) {
     if (s->base) curl_easy_cleanup(s->base);
-    if (s->multi) curl_multi_cleanup(s->multi);
+    if (s->default_multi) curl_multi_cleanup(s->default_multi);
     if (s->share) curl_share_cleanup(s->share);
-    s->base = NULL; s->multi = NULL; s->share = NULL;
+    s->base = NULL; s->default_multi = NULL; s->multi = NULL; s->share = NULL;
     rb_memerror();
   }
+  s->multi = s->default_multi;
   s->pid = getpid();
 
   curl_share_setopt(s->share, CURLSHOPT_LOCKFUNC, share_lock_cb);
@@ -693,7 +799,7 @@ static void init_handles(struct patron_session *s) {
 
   /* The multi handle owns the connection cache. Multiplexing costs nothing with one
    * transfer at a time and is ready for concurrent transfers later. */
-  curl_multi_setopt(s->multi, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
+  curl_multi_setopt(s->default_multi, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
 
   curl_easy_setopt(s->base, CURLOPT_SHARE, s->share);
   curl_easy_setopt(s->base, CURLOPT_WRITEFUNCTION, body_write_cb);
@@ -707,6 +813,12 @@ static void init_handles(struct patron_session *s) {
   curl_easy_setopt(s->base, CURLOPT_DEBUGFUNCTION, debug_cb);
   curl_easy_setopt(s->base, CURLOPT_DEBUGDATA, s);
   curl_easy_setopt(s->base, CURLOPT_ERRORBUFFER, s->error_buf);
+  curl_easy_setopt(s->base, CURLOPT_RESOLVER_START_FUNCTION, resolver_start_cb);
+  curl_easy_setopt(s->base, CURLOPT_RESOLVER_START_DATA, s);
+  curl_easy_setopt(s->base, CURLOPT_SOCKOPTFUNCTION, sockopt_cb);
+  curl_easy_setopt(s->base, CURLOPT_SOCKOPTDATA, s);
+  curl_easy_setopt(s->base, CURLOPT_PREREQFUNCTION, prereq_cb);
+  curl_easy_setopt(s->base, CURLOPT_PREREQDATA, s);
 
   /* Never let a URL or a redirect take us to gopher, smtp, file and friends. */
 #if LIBCURL_VERSION_NUM >= 0x075500
@@ -724,6 +836,8 @@ static void init_handles(struct patron_session *s) {
 static void ensure_handles_for_this_process(struct patron_session *s) {
   if (s->pid == getpid()) return;
   s->multi = NULL;
+  s->default_multi = NULL;
+  s->store_multi = NULL;
   s->base = NULL;
   s->share = NULL;
   init_handles(s);
@@ -749,6 +863,7 @@ static VALUE session_alloc(VALUE klass) {
   s->read_buf = Qnil;
   s->owner = Qnil;
   s->owner_thread = Qnil;
+  s->cert_store = Qnil;
   s->read_limit = -1;
   init_handles(s);
   return obj;
@@ -1029,22 +1144,80 @@ static void set_string_option(struct patron_session *s, CURLoption option, VALUE
   setopt_or_raise(s->easy, option, StringValueCStr(str));
 }
 
+/* The TLS library libcurl uses, such as "OpenSSL/3.0.11" or "GnuTLS/3.7.9" */
+static const char *tls_backend(void) {
+  const char *version = curl_version_info(CURLVERSION_NOW)->ssl_version;
+  return version ? version : "none";
+}
+
+/* An attribute given as the thing itself whose libcurl option the TLS backend does not take. `instead`
+ * is the attribute that takes a path to it */
+NORETURN(static void raise_not_from_memory(VALUE klass, CURLcode code, const char *name, const char *instead));
+static void raise_not_from_memory(VALUE klass, CURLcode code, const char *name, const char *instead) {
+  char message[256];
+  snprintf(message, sizeof(message), "%s needs a libcurl whose TLS backend takes it from memory, and %s's (%s) does "
+           "not - write it to a file and give the path to %s instead", name, curl_version_info(CURLVERSION_NOW)->version,
+           tls_backend(), instead);
+  raise_curl_error(klass, code, message);
+}
+
 /* CURL_BLOB_COPY: libcurl keeps its own copy, so the String may go away or change after this */
-static void set_blob_option(struct patron_session *s, CURLoption option, VALUE value) {
+static void set_blob_option(struct patron_session *s, CURLoption option, VALUE value, VALUE klass,
+                            const char *name, const char *instead) {
   struct curl_blob blob;
   VALUE str = rb_obj_as_string(value);
+  CURLcode rc;
 
   blob.data = RSTRING_PTR(str);
   blob.len = (size_t)RSTRING_LEN(str);
   blob.flags = CURL_BLOB_COPY;
-  setopt_or_raise(s->easy, option, &blob);
+  rc = curl_easy_setopt(s->easy, option, &blob);
   RB_GC_GUARD(str);
+  if (rc == CURLE_NOT_BUILT_IN || rc == CURLE_UNKNOWN_OPTION) raise_not_from_memory(klass, rc, name, instead);
+  if (rc != CURLE_OK) raise_curl_error(klass, rc, NULL);
+}
+
+/* libcurl verifies nothing on a connection for a cert_store, and has every connection - a redirect's
+ * next hop too - made anew, with a full handshake, so that its certificates are there for prereq_cb
+ * to hand to the store. The connections are not kept for another request either, and cert_store
+ * transfers run on a multi handle of their own: no connection libcurl did not verify, or that the
+ * store did not, ever goes to a transfer of the other kind */
+static void set_cert_store_options(struct patron_session *s, VALUE store, VALUE verify_hostname) {
+  curl_version_info_data *info = curl_version_info(CURLVERSION_NOW);
+  CURLcode rc;
+
+  if (info->version_num < 0x075000) {
+    rb_raise(ePatronError, "cert_store needs libcurl 7.80.0 or newer (for CURLOPT_PREREQFUNCTION), this is %s", info->version);
+  }
+  rc = curl_easy_setopt(s->easy, CURLOPT_CERTINFO, 1L);
+  if (rc != CURLE_OK) {
+    char message[256];
+    snprintf(message, sizeof(message), "cert_store needs libcurl to report the certificates of the server "
+             "(CURLOPT_CERTINFO), and %s's TLS backend (%s) does not", info->version, tls_backend());
+    raise_curl_error(ePatronError, rc, message);
+  }
+  setopt_or_raise(s->easy, CURLOPT_SSL_VERIFYPEER, 0L);
+  setopt_or_raise(s->easy, CURLOPT_SSL_VERIFYHOST, 0L);
+  setopt_or_raise(s->easy, CURLOPT_FRESH_CONNECT, 1L);
+  setopt_or_raise(s->easy, CURLOPT_FORBID_REUSE, 1L);
+  /* A resumed TLS session need not come with the certificates */
+  setopt_or_raise(s->easy, CURLOPT_SSL_SESSIONID_CACHE, 0L);
+  SESSION_WRITE(s, cert_store, store);
+  s->verify_hostname_off = verify_hostname == Qfalse;
+}
+
+static int is_pem_type(VALUE type) {
+  VALUE name;
+  if (NIL_P(type)) return 1;
+  name = rb_obj_as_string(type);
+  return RSTRING_LEN(name) == 3 && header_name_is(name, "PEM");
 }
 
 static void set_options_from_request(struct patron_session *s, VALUE request) {
   VALUE self = s->self;
   CURL *easy;
   VALUE action_name, headers, url, value, upload_data, file_name;
+  VALUE client_cert, client_key, ca_file, ca_directory, ca_blob;
   ID action;
 
   easy = curl_easy_duphandle(s->base);
@@ -1200,23 +1373,52 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
   value = request_attr(request, id_ssl_key);
   if (RTEST(value)) set_string_option(s, CURLOPT_SSLKEY, value, 1);
 
+  client_cert = request_attr(request, id_client_cert);
+  client_key = request_attr(request, id_client_key);
+  /* libcurl's GnuTLS backend takes these and then leaves them out of the handshake without a word */
+  if ((RTEST(client_cert) || RTEST(client_key)) && strncmp(tls_backend(), "GnuTLS", 6) == 0) {
+    raise_not_from_memory(eClientCertificateError, CURLE_NOT_BUILT_IN, RTEST(client_cert) ? "client_cert" : "client_key",
+                          RTEST(client_cert) ? "ssl_cert" : "ssl_key");
+  }
+  if (RTEST(client_cert)) {
+    set_blob_option(s, CURLOPT_SSLCERT_BLOB, client_cert, eClientCertificateError, "client_cert", "ssl_cert");
+  }
+  if (RTEST(client_key)) {
+    set_blob_option(s, CURLOPT_SSLKEY_BLOB, client_key, eClientCertificateError, "client_key", "ssl_key");
+  }
+
   value = request_attr(request, id_ssl_key_password);
-  if (RTEST(value)) set_string_option(s, CURLOPT_KEYPASSWD, value, 0);
+  if (RTEST(value)) {
+    set_string_option(s, CURLOPT_KEYPASSWD, value, 0);
+  } else if (RTEST(client_key) || (RTEST(client_cert) && is_pem_type(request_attr(request, id_ssl_cert_type)))) {
+    /* An encrypted PEM key from memory with no password crashes libcurl (its passwd_callback reads
+     * the NULL password), where an empty one makes it fail to load the key, as it should */
+    setopt_or_raise(easy, CURLOPT_KEYPASSWD, "");
+  }
 
-  value = request_attr(request, id_client_cert);
-  if (RTEST(value)) set_blob_option(s, CURLOPT_SSLCERT_BLOB, value);
+  /* The CAs given replace the ones libcurl was built with rather than adding to them. Unsetting an
+   * option a backend does not support anyway fails, which is fine */
+  ca_file = request_attr(request, id_cert_bundle_path);
+  ca_directory = request_attr(request, id_cert_directory_path);
+  ca_blob = request_attr(request, id_cert_bundle);
+  if (RTEST(ca_file) || RTEST(ca_directory) || RTEST(ca_blob)) {
+    if (RTEST(ca_file)) {
+      set_string_option(s, CURLOPT_CAINFO, ca_file, 1);
+    } else {
+      curl_easy_setopt(easy, CURLOPT_CAINFO, NULL);
+    }
+    if (RTEST(ca_directory)) {
+      set_string_option(s, CURLOPT_CAPATH, ca_directory, 1);
+    } else {
+      curl_easy_setopt(easy, CURLOPT_CAPATH, NULL);
+    }
+    if (RTEST(ca_blob)) set_blob_option(s, CURLOPT_CAINFO_BLOB, ca_blob, ePatronError, "cert_bundle", "cert_bundle_path");
+  }
 
-  value = request_attr(request, id_client_key);
-  if (RTEST(value)) set_blob_option(s, CURLOPT_SSLKEY_BLOB, value);
-
-  value = request_attr(request, id_cert_bundle_path);
-  if (RTEST(value)) set_string_option(s, CURLOPT_CAINFO, value, 1);
-
-  value = request_attr(request, id_cert_directory_path);
-  if (RTEST(value)) set_string_option(s, CURLOPT_CAPATH, value, 1);
-
-  value = request_attr(request, id_cert_bundle);
-  if (RTEST(value)) set_blob_option(s, CURLOPT_CAINFO_BLOB, value);
+  value = request_attr(request, id_cert_store);
+  if (RTEST(value) && !RTEST(request_attr(request, id_insecure))) {
+    set_cert_store_options(s, value, request_attr(request, id_verify_hostname));
+  }
 
   value = request_attr(request, id_buffer_size);
   if (RTEST(value)) setopt_or_raise(easy, CURLOPT_BUFFERSIZE, NUM2LONG(value));
@@ -1512,7 +1714,12 @@ static void begin_transfer(struct patron_session *s, VALUE request, int streamin
   SESSION_WRITE(s, header_buf, rb_str_buf_new(HEADER_BUFFER_INITIAL_CAPACITY));
   SESSION_WRITE(s, body_buf, streaming ? Qnil : rb_str_buf_new(BODY_BUFFER_INITIAL_CAPACITY));
 
+  s->fresh_connection = 0;
   set_options_from_request(s, request);
+  if (!NIL_P(s->cert_store)) {
+    if (!s->store_multi && !(s->store_multi = curl_multi_init())) rb_memerror();
+    s->multi = s->store_multi;
+  }
   /* A proxy's "200 Connection established" would otherwise trip the early head trigger;
    * HeaderParser keeps only the last response anyway */
   if (streaming) setopt_or_raise(s->easy, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
@@ -1558,6 +1765,9 @@ static VALUE cleanup(VALUE self) {
     curl_easy_cleanup(s->easy);
     s->easy = NULL;
   }
+  s->multi = s->default_multi;
+  SESSION_WRITE(s, cert_store, Qnil);
+  s->verify_hostname_off = 0;
   if (s->mime) {
     curl_mime_free(s->mime);
     s->mime = NULL;
@@ -1624,27 +1834,6 @@ static VALUE session_handle_request(VALUE self, VALUE request) {
   ensure_handles_for_this_process(s);
   claim(s);
   return rb_ensure(perform, (VALUE)&args, cleanup, self);
-}
-
-/* The certificates the server presented, as PEM Strings, the server's own first. libcurl
- * reports each one as a list of "Name:value" fields, of which "Cert:" holds the PEM. */
-static VALUE certificates_from_certinfo(struct patron_session *s) {
-  struct curl_certinfo *certinfo = NULL;
-  VALUE certificates = rb_ary_new();
-  int i;
-
-  if (curl_easy_getinfo(s->easy, CURLINFO_CERTINFO, &certinfo) != CURLE_OK || !certinfo) return certificates;
-
-  for (i = 0; i < certinfo->num_of_certs; i++) {
-    struct curl_slist *field;
-    for (field = certinfo->certinfo[i]; field; field = field->next) {
-      if (strncmp(field->data, "Cert:", 5) == 0) {
-        rb_ary_push(certificates, rb_usascii_str_new_cstr(field->data + 5));
-        break;
-      }
-    }
-  }
-  return certificates;
 }
 
 static VALUE perform_handshake(VALUE ptr) {
@@ -1966,6 +2155,7 @@ void Init_session_ext(void) {
   id_head = rb_intern_const("head");
   id_ivar_curl_code = rb_intern_const("@curl_code");
   id_raise = rb_intern_const("raise");
+  id_verify_connection = rb_intern_const("verify_connection");
   id_url_kw = rb_intern_const("url");
   id_status_kw = rb_intern_const("status");
   id_redirect_count_kw = rb_intern_const("redirect_count");
@@ -1994,6 +2184,8 @@ void Init_session_ext(void) {
   rb_global_variable(&eAborted);
   rb_global_variable(&eDownloadLimitExceeded);
   rb_global_variable(&eClientCertificateError);
+  rb_global_variable(&eCertificateVerificationError);
+  rb_global_variable(&mTLSChecks);
   rb_global_variable(&eFiberError);
 
   ePatronError = rb_const_get(mPatron, rb_intern("Error"));
@@ -2010,6 +2202,8 @@ void Init_session_ext(void) {
   eFiberError = rb_const_get(rb_cObject, rb_intern("FiberError"));
   eDownloadLimitExceeded = rb_const_get(mPatron, rb_intern("DownloadLimitExceeded"));
   eClientCertificateError = rb_const_get(mPatron, rb_intern("ClientCertificateError"));
+  eCertificateVerificationError = rb_const_get(mPatron, rb_intern("CertificateVerificationError"));
+  mTLSChecks = rb_const_get(mPatron, rb_intern("TLSChecks"));
 
   rb_define_module_function(mPatron, "libcurl_version", libcurl_version, 0);
   rb_define_module_function(mPatron, "libcurl_version_exact", libcurl_version_exact, 0);

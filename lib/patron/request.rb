@@ -17,8 +17,11 @@ module Patron
       ignore_content_length buffer_size download_byte_limit progress_callback
       automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
       upload_data file_name multipart read_timeout cert_directory_path verify_hostname client_cert client_key
-      cert_bundle
+      cert_bundle cert_store
     ].freeze
+
+    # The two ways to name the CAs to trust, see Session#cert_store
+    LIBCURL_CA_ATTRIBUTES = %i[cert_bundle_path cert_directory_path cert_bundle].freeze
 
     # Any HTTP token works as a verb; the ones libcurl does not know natively are sent as custom requests
     ACTION_RE = /\A[A-Za-z][A-Za-z0-9-]*\z/
@@ -31,7 +34,8 @@ module Patron
                   :verify_hostname
 
     attr_reader :action, :headers, :timeout, :connect_timeout, :max_redirects, :auth_type, :buffer_size, :upload_data,
-                :read_timeout, :cert_bundle_path, :cert_directory_path, :cert_bundle, :client_cert, :client_key
+                :read_timeout, :cert_bundle_path, :cert_directory_path, :cert_bundle, :client_cert, :client_key,
+                :cert_store
 
     # Defaults to a GET with no timeouts and unlimited redirects. Attributes may be given as
     # keywords; `action` and `multipart` are applied first since `upload_data=` depends on them.
@@ -49,38 +53,58 @@ module Patron
 
       unknown = attributes.keys - ATTRIBUTES
       raise ArgumentError, "Unknown Request attributes: #{unknown.join(', ')}" unless unknown.empty?
+      Request.check_one_way_to_trust_cas(attributes)
 
       %i[action multipart].each { |first| public_send("#{first}=", attributes[first]) if attributes.key?(first) }
       attributes.each { |name, value| public_send("#{name}=", value) unless %i[action multipart].include?(name) }
     end
 
     # The TLS attributes are checked as they are assigned, as on Session: see Session#cert_bundle_path=,
-    # Session#cert_directory_path=, Session#cert_bundle=, Session#client_cert= and Session#client_key=
-    # for what each takes and what raises
+    # Session#cert_directory_path=, Session#cert_bundle=, Session#cert_store=, Session#client_cert= and
+    # Session#client_key= for what each takes and what raises. As on Session, the CA file, directory and
+    # blob on one side and the store on the other exclude each other: assigning one clears the other,
+    # and giving both to Request.new raises ArgumentError
 
     # @param path [String, Pathname, nil] the path to a PEM file of CA certificates (`CURLOPT_CAINFO`)
     def cert_bundle_path=(path)
-      @cert_bundle_path = TLSChecks.ca_path(:cert_bundle_path, path)
+      @cert_bundle_path = trusted_ca_source(TLSChecks.ca_path(:cert_bundle_path, path))
     end
 
     # @param path [String, Pathname, nil] the path to a directory of hashed CA certificates (`CURLOPT_CAPATH`)
     def cert_directory_path=(path)
-      @cert_directory_path = TLSChecks.ca_path(:cert_directory_path, path)
+      @cert_directory_path = trusted_ca_source(TLSChecks.ca_path(:cert_directory_path, path))
     end
 
     # @param pem [String, nil] the PEM text of one or more CA certificates (`CURLOPT_CAINFO_BLOB`)
     def cert_bundle=(pem)
-      @cert_bundle = TLSChecks.cert_bundle(pem)
+      @cert_bundle = trusted_ca_source(TLSChecks.cert_bundle(pem))
+    end
+
+    # @param store [OpenSSL::X509::Store, nil] the store to verify every connection of the request with
+    # @raise [TypeError] for anything but a store
+    def cert_store=(store)
+      TLSChecks.cert_store(store)
+      @cert_bundle_path = @cert_directory_path = @cert_bundle = nil unless store.nil?
+      @cert_store = store
     end
 
     # @param certificate [String, nil] PEM text, or PKCS#12 bytes with #ssl_cert_type "P12" (`CURLOPT_SSLCERT_BLOB`)
     def client_cert=(certificate)
-      @client_cert = TLSChecks.client_credential(:client_cert, certificate, ssl_cert_type)
+      @client_cert = TLSChecks.client_credential(:client_cert, certificate)
     end
 
     # @param key [String, nil] the PEM text of the private key (`CURLOPT_SSLKEY_BLOB`)
     def client_key=(key)
-      @client_key = TLSChecks.client_credential(:client_key, key, ssl_cert_type)
+      @client_key = TLSChecks.client_credential(:client_key, key)
+    end
+
+    # @api private
+    # @raise [ArgumentError] when the attributes name the CAs to trust both ways
+    def self.check_one_way_to_trust_cas(attributes)
+      given = LIBCURL_CA_ATTRIBUTES.select { |name| attributes[name] }
+      return if given.empty? || attributes[:cert_store].nil?
+
+      raise ArgumentError, "Give either cert_store or #{given.join(' and ')}, not both: they are two ways to say which CAs to trust"
     end
 
     # Set the type of authentication to use for this request.
@@ -209,6 +233,11 @@ module Patron
     end
 
     private
+
+    def trusted_ca_source(value)
+      @cert_store = nil unless value.nil?
+      value
+    end
 
     def validate_timeout(seconds)
       return nil if seconds.nil?

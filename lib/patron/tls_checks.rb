@@ -1,9 +1,12 @@
 # frozen_string_literal: true
 
+require 'patron/error'
+
 module Patron
   # What the TLS attributes of Session and Request are given is checked when it is assigned, so that
   # a path where PEM text goes (or the other way around) raises right there rather than as a libcurl
-  # error from the first request. Each method returns the value it was given
+  # error from the first request. Each of those methods returns the value it was given.
+  # #verify_connection is the cert_store's check of every connection, called by the extension
   #
   # @api private
   module TLSChecks
@@ -67,16 +70,20 @@ module Patron
 
     # @param name [Symbol] :client_cert or :client_key
     # @param value [String, nil] the certificate or key itself
-    # @param cert_type [String, Symbol, nil] the ssl_cert_type assigned so far
-    # @raise [ArgumentError] for a Pathname, or for a String that names an existing file (unless the
-    #   certificate is a PKCS#12 one, whose bytes could conceivably do that)
-    def client_credential(name, value, cert_type)
+    # @raise [ArgumentError] for a Pathname, or for a String that names an existing file (PKCS#12 bytes
+    #   never do, having NUL bytes in them)
+    # @raise [TypeError] for anything else that is not a String
+    def client_credential(name, value)
       return value if value.nil?
 
       path = if value.respond_to?(:to_path)
         value.to_path
-      elsif existing_path?(value, :file?) && !(name == :client_cert && cert_type.to_s.casecmp?("P12"))
+      elsif existing_path?(value, :file?)
         value
+      end
+      unless path || value.is_a?(String)
+        what = name == :client_cert ? "client certificate (PEM text, or PKCS#12 bytes)" : "private key (PEM text)"
+        raise TypeError, "#{name} takes the #{what} itself as a String, not #{value.class}"
       end
       return value unless path
 
@@ -89,8 +96,64 @@ module Patron
       end
     end
 
+    # @param value [OpenSSL::X509::Store, nil]
+    # @raise [TypeError] for anything but a store
+    def cert_store(value)
+      return value if value.nil? || store?(value)
+      raise TypeError, "cert_store must be an OpenSSL::X509::Store, not #{value.class} - " \
+                       "give a path to cert_bundle_path or cert_directory_path"
+    end
+
+    def store?(value)
+      defined?(OpenSSL::X509::Store) && value.is_a?(OpenSSL::X509::Store)
+    end
+
+    # Called by the extension once a connection of a request with a cert_store is up, before the
+    # request goes out on it: every connection, a redirect's next hop included. libcurl has verified
+    # nothing, so the store has to vouch for the certificates the server presented, and the server's
+    # own has to be issued for the host. Raises to have the transfer aborted
+    #
+    # @param store [OpenSSL::X509::Store]
+    # @param scheme [String, nil] of the URL this connection is for
+    # @param host [String, nil] the host name or IP address that URL names
+    # @param port [String, nil]
+    # @param certificates [Array<String>] PEM, the server's own first, as libcurl reported them
+    # @param verify_hostname [Boolean] false to skip the host name check
+    # @raise [CertificateVerificationError]
+    def verify_connection(store, scheme, host, port, certificates, verify_hostname)
+      return if scheme&.casecmp?("http") # no TLS on this one
+
+      server = "#{host}:#{port}"
+      if host.nil? || !scheme&.casecmp?("https")
+        raise CertificateVerificationError, "cert_store can not verify a connection to #{scheme.inspect}://#{server}"
+      end
+      if certificates.empty?
+        raise CertificateVerificationError, "libcurl did not report the certificates of #{server} " \
+                                            "(#{Patron.libcurl_version}), so cert_store can not verify them"
+      end
+
+      chain = certificates.map { |pem| OpenSSL::X509::Certificate.new(pem) }
+      context = OpenSSL::X509::StoreContext.new(store, chain.first, chain.drop(1))
+      context.purpose = OpenSSL::X509::PURPOSE_SSL_SERVER
+      unless context.verify
+        raise CertificateVerificationError, "SSL certificate of #{server} failed verification against cert_store: " \
+                                            "#{context.error_string} (#{context.error})"
+      end
+
+      name = host.delete_prefix("[").delete_suffix("]")
+      if verify_hostname != false && !OpenSSL::SSL.verify_certificate_identity(chain.first, name)
+        raise CertificateVerificationError, "SSL certificate of #{server} is not issued for #{name} " \
+                                            "(#{chain.first.subject}) - verify_hostname = false accepts it"
+      end
+      nil
+    rescue CertificateVerificationError
+      raise
+    rescue StandardError => e
+      raise CertificateVerificationError, "cert_store could not verify the certificates of #{server}: #{e.class}: #{e.message}"
+    end
+
     def check_not_a_store(name, value)
-      return unless defined?(OpenSSL::X509::Store) && value.is_a?(OpenSSL::X509::Store)
+      return unless store?(value)
       raise TypeError, "#{name} takes what libcurl takes, not an OpenSSL::X509::Store - give that to cert_store="
     end
 

@@ -85,9 +85,11 @@ module Patron
     # There are two ways to say which CAs to trust, and they exclude each other: what libcurl takes
     # natively (#cert_bundle_path, #cert_directory_path, #cert_bundle - use these when you can), or an
     # OpenSSL::X509::Store (#cert_store). Assigning one way clears the other, and giving both to
-    # Session.new or to one request raises ArgumentError. With none of them, libcurl uses the CAs it
-    # was built with. Each writer checks what it is given and raises on the spot, rather than from
-    # the first request, when it is plainly meant for one of the others.
+    # Session.new or to one request raises ArgumentError; a request that names its CAs one way replaces
+    # whatever the Session has, either way, and `nil` given to a request counts as not given. With none
+    # of them, libcurl uses the CAs it was built with; any of the first three replaces those rather
+    # than adding to them. Each writer checks what it is given and raises on the spot, rather than
+    # from the first request, when it is plainly meant for one of the others.
 
     # The path to a file of CA certificates in PEM, one after the other, such as the bundle your OS
     # ships or one with your private CA in it. Was `cacert` in Patron 1.1, which still works and warns.
@@ -95,7 +97,9 @@ module Patron
     #   session.cert_bundle_path = "/etc/ssl/private-ca.pem"
     #
     # libcurl's `CURLOPT_CAINFO`. Goes together with #cert_directory_path; clears #cert_store. For the
-    # PEM text itself use #cert_bundle, for an OpenSSL::X509::Store #cert_store.
+    # PEM text itself use #cert_bundle, for an OpenSSL::X509::Store #cert_store. Replaces the CA bundle
+    # and directory libcurl was built with - except with the libcurl macOS ships, which falls back to
+    # the system's trust settings whatever it is given.
     #
     # @return [String, Pathname, nil] the path, or `nil` for the libcurl default
     attr_reader :cert_bundle_path
@@ -130,14 +134,21 @@ module Patron
     #
     #   session.cert_store = OpenSSL::X509::Store.new.tap(&:set_default_paths)
     #
-    # libcurl can not take a store, and Ruby can not list what a store holds, so before the first
-    # request to a host the Session fetches its certificates in a handshake of its own (see
-    # #peer_certificates), has the store verify them - its flags, CRLs and verify_callback included -
-    # and then gives libcurl only the CA the store vouched for them with, as #cert_bundle. That answer
-    # is kept per store and host, and asked for again once if it stops verifying. A store that refuses
-    # the server raises Patron::CertificateVerificationError before anything is sent. Costs a
-    # handshake per host, so prefer #cert_bundle_path or #cert_directory_path when you have the CAs as
-    # files. Clears #cert_bundle_path, #cert_directory_path and #cert_bundle.
+    # libcurl can not take a store, so for a request with one it verifies nothing itself. Instead, each
+    # time a connection is up and before the request goes out on it, the certificates the server
+    # presented go to the store (as an OpenSSL::X509::StoreContext with the SSL server purpose, so its
+    # flags, CRLs and verify_callback all apply), and the server's own certificate has to be issued for
+    # the host name unless #verify_hostname is false. That happens for every connection, each hop of
+    # a redirect included; a plain HTTP hop has nothing to verify. A store that refuses raises
+    # Patron::CertificateVerificationError, and nothing of the request has been sent.
+    #
+    # What that costs: such a request never reuses a connection, its own or another request's, and
+    # does not resume a TLS session either, so every request (and every redirect) makes a new
+    # connection with a full handshake. And libcurl presents the client certificate, if there is one,
+    # during that handshake - before the store has looked at the server. Prefer #cert_bundle_path or
+    # #cert_directory_path when you have the CAs as files. Needs a TLS backend that reports the server's
+    # certificates (OpenSSL, LibreSSL and GnuTLS do). Clears #cert_bundle_path, #cert_directory_path
+    # and #cert_bundle.
     #
     # @return [OpenSSL::X509::Store, nil] the store, or `nil` for none
     attr_reader :cert_store
@@ -169,10 +180,7 @@ module Patron
     #   unless nil
     # @raise [TypeError] for anything but a store
     def cert_store=(store)
-      unless store.nil? || cert_store?(store)
-        raise TypeError, "cert_store must be an OpenSSL::X509::Store, not #{store.class} - " \
-                         "give a path to #cert_bundle_path= or #cert_directory_path="
-      end
+      TLSChecks.cert_store(store)
       @cert_bundle_path = @cert_directory_path = @cert_bundle = nil unless store.nil?
       @cert_store = store
     end
@@ -259,16 +267,17 @@ module Patron
     attr_reader :client_key
 
     # @param certificate [String, nil] PEM text, or PKCS#12 bytes with #ssl_cert_type "P12"
-    # @raise [ArgumentError] for a Pathname, or a String naming an existing file (unless #ssl_cert_type
-    #   is "P12"): paths go to #ssl_cert=
+    # @raise [ArgumentError] for a Pathname, or a String naming an existing file: paths go to #ssl_cert=
+    # @raise [TypeError] for anything else but a String
     def client_cert=(certificate)
-      @client_cert = TLSChecks.client_credential(:client_cert, certificate, ssl_cert_type)
+      @client_cert = TLSChecks.client_credential(:client_cert, certificate)
     end
 
     # @param key [String, nil] PEM text
     # @raise [ArgumentError] for a Pathname, or a String naming an existing file: paths go to #ssl_key=
+    # @raise [TypeError] for anything else but a String
     def client_key=(key)
-      @client_key = TLSChecks.client_credential(:client_key, key, ssl_cert_type)
+      @client_key = TLSChecks.client_credential(:client_key, key)
     end
     # @!endgroup
 
@@ -326,7 +335,7 @@ module Patron
     # @yield self
     def initialize(**options, &block)
       options = Compat.rename_options(options)
-      check_one_way_to_trust_cas(options)
+      Request.check_one_way_to_trust_cas(options)
       options.each do |attribute, value|
         public_send("#{attribute}=", value)
       end
@@ -560,9 +569,7 @@ module Patron
     # @raise [ArgumentError] without a block
     def stream(action, url, headers = {}, **options, &block)
       raise ArgumentError, "Patron::Session#stream needs a block" unless block
-      with_trusted_cas(url, options) do |opts|
-        run_stream(build_request(action, url, headers, **opts), &block).__send__(:receipt)
-      end
+      run_stream(build_request(action, url, headers, **options), &block).__send__(:receipt)
     end
 
     # Same as #stream with a GET
@@ -628,12 +635,10 @@ module Patron
       # The 0.x positional options Hash is tolerated here rather than in a prepended module, since
       # sniffer and friends alias_method-chain this method and a prepend would recurse into the alias
       options = Compat.hash_to_keywords("Patron::Session#request with an options Hash", positional, options)
-      with_trusted_cas(url, options) do |opts|
-        if opts[:file] && !opts[:multipart] && action.to_s.casecmp?("get")
-          next download(build_request(action, url, headers, **opts.except(:file)), opts[:file])
-        end
-        handle_request(build_request(action, url, headers, **opts))
+      if options[:file] && !options[:multipart] && action.to_s.casecmp?("get")
+        return download(build_request(action, url, headers, **options.except(:file)), options[:file])
       end
+      handle_request(build_request(action, url, headers, **options))
     end
 
     # Connects to the server `url` names and goes through the TLS handshake, then returns the certificates
@@ -641,15 +646,18 @@ module Patron
     # the host name - since what they are for is to be verified by the caller, with something libcurl can
     # not do the verifying with, such as an OpenSSL::X509::Store. The connection is closed afterwards.
     # libcurl reports the certificates with most TLS backends, OpenSSL among them; with one that does not
-    # the Array is empty.
+    # the Array is empty. #cert_store does not use this: it verifies the certificates of the connection
+    # each request makes.
     #
     # @param url[String] an https URL, or one relative to #base_url
     # @param options[Hash] Request attributes that bear on connecting, such as `:proxy`, `:connect_timeout`
-    #   or a client certificate. `:data`, `:file`, `:multipart` and `:query` are disregarded
+    #   or a client certificate. `:data`, `:file`, `:multipart`, `:query` and `:cert_store` are disregarded
     # @return [Array<String>] the certificates in PEM, the server's own first, then whatever intermediates it sent
     def peer_certificates(url, **options)
       options = options.except(:data, :file, :multipart, :query, :cert_store)
-      handle_peer_certificates(build_request(:get, url, {}, **options))
+      request = build_request(:get, url, {}, **options)
+      request.cert_store = nil
+      handle_peer_certificates(request)
     end
 
     # Returns the class that will be used to build a Response
@@ -673,18 +681,20 @@ module Patron
     # @param url[#to_s] the addition to the base url component, or a complete URL
     # @param headers[Hash] a hash of headers, "Expect" will be automatically set to an empty string if not provided
     # @param options[Hash] any overriding options (will shadow the options from the Session object).
-    #   `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=)
+    #   `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=).
+    #   The CAs to trust, given either way (`:cert_bundle_path`, `:cert_directory_path`, `:cert_bundle`, or
+    #   `:cert_store`), replace the Session's, either way; given as `nil` they count as not given
     # @return [Patron::Request] the request that will be passed to ++handle_request++
     def build_request(action, url, headers = {}, **options)
       # Without an empty Expect header uploads wait for a "100 Continue" that may never come
       headers = { 'Expect' => '' }.merge(self.headers).merge(headers)
 
       options = Compat.rename_options(options)
-      check_one_way_to_trust_cas(options)
-      # Given for this request, one way to trust CAs replaces the Session's other way
-      own_cas = LIBCURL_CA_OPTIONS.any? { |name| options.key?(name) } || options[:cert_store]
+      options = options.reject { |name, value| CA_OPTIONS.include?(name) && value.nil? }
+      Request.check_one_way_to_trust_cas(options)
+      own_cas = CA_OPTIONS.any? { |name| options.key?(name) }
       attributes = REQUEST_ATTRIBUTES_FROM_SESSION.to_h do |name|
-        default = own_cas && LIBCURL_CA_OPTIONS.include?(name) ? nil : public_send(name)
+        default = own_cas && CA_OPTIONS.include?(name) ? nil : public_send(name)
         [name, options.fetch(name, default)]
       end
       Request.new(
@@ -706,78 +716,16 @@ module Patron
       force_ipv4 max_redirects username password proxy proxy_type auth_type insecure ssl_version http_version
       cert_bundle_path ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
       download_byte_limit progress_callback read_timeout cert_directory_path verify_hostname client_cert client_key
-      cert_bundle
+      cert_bundle cert_store
     ].freeze
     private_constant :REQUEST_ATTRIBUTES_FROM_SESSION
 
-    LIBCURL_CA_OPTIONS = %i[cert_bundle_path cert_directory_path cert_bundle].freeze
-    private_constant :LIBCURL_CA_OPTIONS
-
-    # libcurl's CURLE_PEER_FAILED_VERIFICATION
-    PEER_FAILED_VERIFICATION = 60
-    private_constant :PEER_FAILED_VERIFICATION
-
-    def cert_store?(object)
-      defined?(OpenSSL::X509::Store) && object.is_a?(OpenSSL::X509::Store)
-    end
+    CA_OPTIONS = [*Request::LIBCURL_CA_ATTRIBUTES, :cert_store].freeze
+    private_constant :CA_OPTIONS
 
     def trusted_ca_source(value)
       @cert_store = nil unless value.nil?
       value
-    end
-
-    def check_one_way_to_trust_cas(options)
-      given = LIBCURL_CA_OPTIONS.select { |name| options[name] }
-      return if given.empty? || options[:cert_store].nil?
-
-      raise ArgumentError, "Give either cert_store or #{given.join(' and ')}, not both: they are two ways to say which CAs to trust"
-    end
-
-    # Yields the options a request goes with. With a cert_store (the request's own, or the Session's
-    # when the request does not name its CAs itself) they trust the CA the store vouched for the server
-    # with. A request with a remembered CA that the server no longer verifies with asks the store again
-    # once: it fails in the handshake, before anything is sent, which is what makes that safe
-    def with_trusted_cas(url, options)
-      options = Compat.rename_options(options)
-      check_one_way_to_trust_cas(options)
-      store = options.fetch(:cert_store) { LIBCURL_CA_OPTIONS.any? { |name| options[name] } ? nil : cert_store }
-      options = options.except(:cert_store)
-      full_url = URI.parse(build_url(url, nil))
-      return yield options if store.nil? || full_url.scheme != "https" || options.fetch(:insecure) { insecure }
-
-      server = "#{full_url.host}:#{full_url.port}"
-      cas = (@cas_by_store ||= ObjectSpace::WeakKeyMap.new)[store]&.[](server)
-      remembered = !cas.nil?
-      cas ||= cas_from_store(url, options, store, server)
-      begin
-        yield options.merge(cert_bundle_path: nil, cert_directory_path: nil, cert_bundle: cas)
-      rescue Patron::Error => e
-        raise unless remembered && e.curl_code == PEER_FAILED_VERIFICATION
-        cas = cas_from_store(url, options, store, server)
-        yield options.merge(cert_bundle_path: nil, cert_directory_path: nil, cert_bundle: cas)
-      end
-    end
-
-    # Has the store verify the certificates the server presents, and returns the ones from the store
-    # that the verification ended in, as PEM: the trust anchor, and intermediates the server did not
-    # send itself. libcurl gets those as its CAs, so it trusts nothing the store does not
-    def cas_from_store(url, options, store, server)
-      presented = peer_certificates(url, **options).map { |pem| OpenSSL::X509::Certificate.new(pem) }
-      if presented.empty?
-        raise CertificateVerificationError, "libcurl did not report the certificates of #{server} " \
-                                            "(#{Patron.libcurl_version}), so cert_store can not verify them"
-      end
-
-      context = OpenSSL::X509::StoreContext.new(store, presented.first, presented.drop(1))
-      unless context.verify
-        raise CertificateVerificationError, "SSL certificate of #{server} failed verification against cert_store: " \
-                                            "#{context.error_string} (#{context.error})"
-      end
-
-      sent = presented.map(&:to_der)
-      chain = context.chain
-      cas = chain.each_with_index.filter_map { |cert, i| cert.to_pem if i == chain.size - 1 || !sent.include?(cert.to_der) }.join
-      (@cas_by_store[store] ||= {})[server] = cas
     end
 
     # The ensure is what aborts the transfer on break, return, raise, Thread#kill or Task#stop.

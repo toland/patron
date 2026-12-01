@@ -5,6 +5,7 @@ require 'tmpdir'
 require 'openssl'
 require 'pathname'
 require 'stringio'
+require 'cgi'
 
 describe Patron::Session, :session do
 
@@ -365,7 +366,7 @@ describe Patron::Session, :session do
     end
 
     it "takes only a store as cert_store, and no store as cert_bundle_path" do
-      expect { @session.cert_store = ca_file }.to raise_error(TypeError, /cert_bundle_path=/)
+      expect { @session.cert_store = ca_file }.to raise_error(TypeError, /cert_bundle_path/)
       expect { @session.cert_bundle_path = store }.to raise_error(TypeError, /cert_store=/)
       expect { @session.cert_directory_path = store }.to raise_error(TypeError, /cert_store=/)
     end
@@ -438,35 +439,194 @@ describe Patron::Session, :session do
       end
     end
 
-    it "raises CertificateVerificationError from a store that refuses the server, sending nothing" do
-      @session.cert_store = OpenSSL::X509::Store.new.tap { |s| s.add_file(other_ca) }
-      expect(@session).not_to receive(:handle_request)
-
-      expect { @session.get("/test") }.to raise_error(Patron::CertificateVerificationError, /cert_store/)
-    end
-
-    it "asks the store once per host, and again when the CA it gave no longer verifies the server" do
-      @session.cert_store = store
-      expect(@session).to receive(:peer_certificates).twice.and_call_original
-
-      2.times { expect(@session.get("/test").status).to eq(200) }
-      # As if the server had moved to a certificate from another CA in the store
-      @session.instance_variable_get(:@cas_by_store)[store]["localhost:#{HTTPS_PORT}"] = File.read(other_ca)
-      expect(@session.get("/test").status).to eq(200)
-    end
-
-    it "streams with a store too" do
-      @session.cert_store = store
-      stats = @session.get_stream("/test") { |stream| stream.drain! }
-      expect(stats.status).to eq(200)
-    end
-
-    it "leaves a store out of plain HTTP and insecure requests" do
+    it "takes the request's own cert_store, and nil there as not given" do
       @session.cert_store = OpenSSL::X509::Store.new
-      expect(@session).not_to receive(:peer_certificates)
+      expect(@session.build_request(:get, "/test", {}, cert_store: store).cert_store).to equal(store)
+      expect(@session.build_request(:get, "/test", {}, cert_store: nil).cert_store).to equal(@session.cert_store)
+      expect { @session.request(:get, "/test", {}, cert_store: nil) }.to raise_error(Patron::CertificateVerificationError)
 
-      expect(@session.request(:get, "http://localhost:#{HTTP_PORT}/test").status).to eq(200)
+      @session.cert_bundle_path = ca_file
+      expect(@session.build_request(:get, "/test", {}, cert_bundle_path: nil).cert_bundle_path).to eq(ca_file)
+      request = @session.build_request(:get, "/test", {}, cert_store: store)
+      expect([request.cert_bundle_path, request.cert_store]).to eq([nil, store])
+    end
+
+    it "refuses a request's cert_store that is not a store" do
+      expect(@session).not_to receive(:handle_request)
+      [false, ca_file, 42].each do |value|
+        expect { @session.request(:get, "/test", {}, cert_store: value) }.to raise_error(TypeError, /OpenSSL::X509::Store/)
+      end
+    end
+
+    it "has Request take a cert_store too, as the other way to trust CAs" do
+      expect(Patron::Request.new(cert_store: store).cert_store).to equal(store)
+      expect { Patron::Request.new(cert_store: store, cert_bundle: File.read(ca_file)) }.to raise_error(ArgumentError, /either/)
+      expect { Patron::Request.new(cert_store: "nope") }.to raise_error(TypeError)
+
+      request = Patron::Request.new(cert_bundle_path: ca_file)
+      request.cert_store = store
+      expect(request.cert_bundle_path).to be_nil
+      request.cert_directory_path = @tmpdir
+      expect(request.cert_store).to be_nil
+    end
+  end
+
+  describe "verifying with a cert_store" do
+    let(:ca_file) { File.join(__dir__, 'support', 'certs', 'cacert.pem') }
+    let(:key) { "store-#{rand(1 << 40)}" }
+
+    def store_of(*files, &verify_callback)
+      OpenSSL::X509::Store.new.tap do |store|
+        files.each { |file| store.add_file(file) }
+        store.verify_callback = verify_callback if verify_callback
+      end
+    end
+
+    # How many requests reached /count?key= on the server at `port`
+    def hits(port: HTTPS_PORT, scheme: "https")
+      Patron::Session.new(insecure: true, connect_timeout: 10).get("#{scheme}://localhost:#{port}/hits?key=#{key}").body.to_i
+    end
+
+    def redirect_to(url) = "/redirect-to?url=#{CGI.escape(url)}"
+
+    before { @session.insecure = nil }
+
+    it "verifies the server with the store, and then sends the request" do
+      @session.cert_store = store_of(ca_file)
+      expect(@session.get("/count?key=#{key}").body).to eq("GET 1")
+      expect(hits).to eq(1)
+    end
+
+    it "raises CertificateVerificationError from a store that refuses the server, which the request never reaches" do
+      @session.cert_store = store_of(OtherCA::CA_FILE)
+      expect { @session.get("/count?key=#{key}") }
+        .to raise_error(Patron::CertificateVerificationError, /localhost:#{HTTPS_PORT} failed verification against cert_store/)
+      expect { @session.post("/count?key=#{key}", "body") }.to raise_error(Patron::CertificateVerificationError)
+      expect(hits).to eq(0)
+    end
+
+    it "sends a POST once" do
+      @session.cert_store = store_of(ca_file)
+      expect(@session.post("/count?key=#{key}", "body").body).to eq("POST 1")
+      expect(hits).to eq(1)
+    end
+
+    it "verifies the next hop of a redirect with the store as well" do
+      @session.cert_store = store_of(ca_file)
+      to_other = redirect_to("https://localhost:#{OTHER_CA_PORT}/count?key=#{key}")
+
+      expect { @session.get("https://localhost:#{HTTPS_PORT}#{to_other}") }
+        .to raise_error(Patron::CertificateVerificationError, /localhost:#{OTHER_CA_PORT} failed verification/)
+      expect { @session.post("http://localhost:#{HTTP_PORT}#{to_other}", "body") }
+        .to raise_error(Patron::CertificateVerificationError, /localhost:#{OTHER_CA_PORT}/)
+      expect(hits(port: OTHER_CA_PORT)).to eq(0)
+
+      @session.cert_store = store_of(ca_file, OtherCA::CA_FILE)
+      response = @session.post("https://localhost:#{HTTPS_PORT}#{to_other}", "body")
+      expect([response.status, response.body, response.redirect_count]).to eq([200, "POST 1", 1])
+      expect(@session.get("http://localhost:#{HTTP_PORT}#{to_other}").body).to eq("GET 2")
+    end
+
+    it "lets a plain HTTP hop through, with nothing to verify on it" do
+      @session.cert_store = OpenSSL::X509::Store.new
+      expect(@session.get("http://localhost:#{HTTP_PORT}/test").status).to eq(200)
+      expect { @session.get(redirect_to("http://localhost:#{HTTP_PORT}/test")) }
+        .to raise_error(Patron::CertificateVerificationError)
+    end
+
+    it "asks the store on every request, so that a change to it counts from the next one on" do
+      refuse = false
+      calls = 0
+      store = store_of(ca_file) { |ok, _context| calls += 1; refuse ? false : ok }
+      @session.cert_store = store
+
+      2.times { expect(@session.get("/count?key=#{key}").status).to eq(200) }
+      expect(calls).to be >= 2
+      refuse = true
+      expect { @session.get("/count?key=#{key}") }.to raise_error(Patron::CertificateVerificationError)
+      refuse = false
+      store.add_file(OtherCA::CA_FILE)
+      expect(@session.get("https://localhost:#{OTHER_CA_PORT}/count?key=#{key}").status).to eq(200)
+      expect(hits).to eq(2)
+    end
+
+    it "keeps nothing a Session#dup would share" do
+      calls = 0
+      @session.cert_store = store_of(ca_file) { |ok, _context| calls += 1; ok }
+      expect(@session.get("/test").status).to eq(200)
+      copy = @session.dup
+      expect { copy.get("/test") }.to change { calls }
+      expect { @session.get("/test") }.to change { calls }
+    end
+
+    it "checks that the certificate is issued for the host, unless verify_hostname is false" do
+      @session.cert_store = store_of(ca_file)
+      @session.base_url = "https://127.0.0.1:#{HTTPS_PORT}"
+      expect { @session.get("/count?key=#{key}") }
+        .to raise_error(Patron::CertificateVerificationError, /is not issued for 127\.0\.0\.1.*verify_hostname/)
+      expect(hits).to eq(0)
+
+      @session.verify_hostname = false
+      expect(@session.get("/count?key=#{key}").status).to eq(200)
+      expect(@session.request(:get, "https://127.0.0.1:#{OTHER_CA_PORT}/test", {}, cert_store: store_of(OtherCA::CA_FILE)).status)
+        .to eq(200)
+    end
+
+    it "verifies a chain the server sends no more of than its own certificate" do
+      @session.cert_store = store_of(OtherCA::CA_FILE)
+      expect(@session.get("https://localhost:#{OTHER_CA_PORT}/test").status).to eq(200)
+    end
+
+    it "turns an exception while verifying into a CertificateVerificationError, with it as the cause" do
+      @session.cert_store = store_of(ca_file)
+      allow(OpenSSL::X509::StoreContext).to receive(:new).and_raise(OpenSSL::X509::StoreError, "store blew up")
+      expect { @session.get("/count?key=#{key}") }.to raise_error(Patron::CertificateVerificationError, /store blew up/) { |e|
+        expect(e.cause).to be_a(OpenSSL::X509::StoreError)
+      }
+      expect(hits).to eq(0)
+    end
+
+    it "streams through the same check" do
+      @session.cert_store = store_of(ca_file)
+      expect(@session.get_stream("/count?key=#{key}") { |stream| expect(stream.read).to eq("GET 1") }.status).to eq(200)
+      expect(@session.post_stream("/count?key=#{key}", "body") { |stream| stream.drain! }.status).to eq(200)
+
+      @session.cert_store = store_of(OtherCA::CA_FILE)
+      expect { @session.get_stream("/count?key=#{key}") { |stream| stream.drain! } }
+        .to raise_error(Patron::CertificateVerificationError)
+      expect { @session.get_file("/count?key=#{key}", File.join(@tmpdir, "out")) }
+        .to raise_error(Patron::CertificateVerificationError)
+      expect(hits).to eq(2)
+    end
+
+    it "verifies the server at the other end of a CONNECT proxy" do
+      with_connect_proxy do |proxy|
+        @session.proxy = proxy
+        @session.cert_store = store_of(ca_file)
+        expect(@session.get("/count?key=#{key}").body).to eq("GET 1")
+
+        @session.cert_store = store_of(OtherCA::CA_FILE)
+        expect { @session.get("/count?key=#{key}") }.to raise_error(Patron::CertificateVerificationError)
+      end
+      expect(hits).to eq(1)
+    end
+
+    it "is left out of insecure requests" do
+      @session.cert_store = OpenSSL::X509::Store.new
       expect(@session.request(:get, "/test", {}, insecure: true).status).to eq(200)
+    end
+
+    it "does not hand its connections to other requests, nor take theirs" do
+      expect(@session.request(:get, "https://localhost:#{OTHER_CA_PORT}/test", {}, insecure: true).status).to eq(200)
+
+      # The insecure connection to the other server is still in the Session's connection cache, and
+      # libcurl would take it for the redirect's next hop if it could - with the certificates of the
+      # connection before it as CURLINFO_CERTINFO
+      @session.cert_store = store_of(ca_file)
+      expect { @session.request(:get, redirect_to("https://localhost:#{OTHER_CA_PORT}/test"), {}, verify_hostname: false) }
+        .to raise_error(Patron::CertificateVerificationError, /localhost:#{OTHER_CA_PORT} failed verification/)
+      expect(@session.get("/test").status).to eq(200)
+      expect(@session.request(:get, "/test", {}, cert_bundle_path: ca_file).status).to eq(200)
     end
   end
 
