@@ -86,7 +86,8 @@ static VALUE hHTTPVersions;
   X(insecure) X(ssl_version) X(http_version) X(ssl_cert) X(ssl_cert_type) \
   X(ssl_key) X(ssl_key_password) X(cacert) X(buffer_size) X(download_byte_limit) \
   X(progress_callback) X(automatic_content_encoding) X(force_ipv4) \
-  X(upload_data) X(file_name) X(multipart) X(read_timeout)
+  X(upload_data) X(file_name) X(multipart) X(read_timeout) X(ssl_verify_hostname) \
+  X(capath) X(ssl_cert_blob) X(ssl_key_blob) X(cacert_blob)
 
 #define DECLARE_ID(name) static ID id_##name;
 REQUEST_ATTRIBUTES(DECLARE_ID)
@@ -134,12 +135,15 @@ struct patron_session {
   int head_complete;                  /* the final response head is in header_buf */
   int done;                           /* CURLMSG_DONE was seen, `result` holds its code */
   int read_timed_out;
+  int connected;                      /* the connection (and TLS) is up, read_timeout runs from here */
+  int connect_only;                   /* only connect and shake hands, for the server's certificates */
   CURLcode result;
   long head_length;                   /* header_buf bytes up to head-complete; trailers follow */
   size_t redeliver_skip;              /* bytes at the start of the next delivery already handed out */
   long read_limit;                    /* length read_buf may grow to, -1 for unbounded */
   double read_timeout;                /* seconds allowed between two deliveries, 0 for none */
   double last_activity;               /* monotonic seconds of the last delivery */
+  curl_off_t last_ulnow;              /* request body bytes sent as of the last progress call */
   VALUE read_buf;                     /* the caller's String, set only during transfer_read */
   VALUE owner;                        /* the Fiber that started the transfer */
   VALUE owner_thread;                 /* and its Thread */
@@ -368,6 +372,7 @@ static size_t body_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata
   long cur;
 
   mark_head_complete(s);
+  s->connected = 1;
   s->last_activity = monotonic_now();
   if (!s->streaming) return append_to_string(s, s->body_buf, ptr, len);
 
@@ -414,6 +419,7 @@ static size_t header_write_cb(char *ptr, size_t size, size_t nmemb, void *userda
   size_t len = size * nmemb;
   size_t written = append_to_string(s, s->header_buf, ptr, len);
 
+  s->connected = 1;
   s->last_activity = monotonic_now();
   if (!s->head_complete && ((len == 2 && ptr[0] == '\r' && ptr[1] == '\n') || (len == 1 && ptr[0] == '\n'))) {
     long code = 0;
@@ -564,6 +570,23 @@ static int xferinfo_cb(void *userdata, curl_off_t dltotal, curl_off_t dlnow, cur
   struct patron_session *s = userdata;
 
   if (s->interrupt) return 1;
+
+  /* read_timeout bounds the wait for the server, not the connect: connect_timeout does that. The
+   * clock starts once the connection, and the TLS handshake on it, are done */
+  if (!s->connected) {
+    curl_off_t pretransfer = 0;
+    if (curl_easy_getinfo(s->easy, CURLINFO_PRETRANSFER_TIME_T, &pretransfer) == CURLE_OK && pretransfer > 0) {
+      s->connected = 1;
+      s->last_activity = monotonic_now();
+    }
+  }
+
+  /* Sending the request body is progress too: a large upload must not run into read_timeout,
+   * which bounds the wait for the server. A body sent again after a 307 starts over from 0. */
+  if (ulnow != s->last_ulnow) {
+    s->last_ulnow = ulnow;
+    s->last_activity = monotonic_now();
+  }
 
   if (s->download_byte_limit > 0 && (dltotal > s->download_byte_limit || dlnow > s->download_byte_limit)) {
     s->interrupt = INTERRUPT_DOWNLOAD_OVERFLOW;
@@ -1006,6 +1029,18 @@ static void set_string_option(struct patron_session *s, CURLoption option, VALUE
   setopt_or_raise(s->easy, option, StringValueCStr(str));
 }
 
+/* CURL_BLOB_COPY: libcurl keeps its own copy, so the String may go away or change after this */
+static void set_blob_option(struct patron_session *s, CURLoption option, VALUE value) {
+  struct curl_blob blob;
+  VALUE str = rb_obj_as_string(value);
+
+  blob.data = RSTRING_PTR(str);
+  blob.len = (size_t)RSTRING_LEN(str);
+  blob.flags = CURL_BLOB_COPY;
+  setopt_or_raise(s->easy, option, &blob);
+  RB_GC_GUARD(str);
+}
+
 static void set_options_from_request(struct patron_session *s, VALUE request) {
   VALUE self = s->self;
   CURL *easy;
@@ -1141,6 +1176,11 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
     setopt_or_raise(easy, CURLOPT_SSL_VERIFYHOST, 0L);
   }
 
+  /* Only an explicit false: nil is the default, which verifies the name */
+  if (request_attr(request, id_ssl_verify_hostname) == Qfalse) {
+    setopt_or_raise(easy, CURLOPT_SSL_VERIFYHOST, 0L);
+  }
+
   value = request_attr(request, id_ssl_version);
   if (RTEST(value)) {
     setopt_or_raise(easy, CURLOPT_SSLVERSION, lookup_version(hSSLVersions, value, eUnsupportedSSLVersion, "SSL version"));
@@ -1163,8 +1203,20 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
   value = request_attr(request, id_ssl_key_password);
   if (RTEST(value)) set_string_option(s, CURLOPT_KEYPASSWD, value, 0);
 
+  value = request_attr(request, id_ssl_cert_blob);
+  if (RTEST(value)) set_blob_option(s, CURLOPT_SSLCERT_BLOB, value);
+
+  value = request_attr(request, id_ssl_key_blob);
+  if (RTEST(value)) set_blob_option(s, CURLOPT_SSLKEY_BLOB, value);
+
   value = request_attr(request, id_cacert);
   if (RTEST(value)) set_string_option(s, CURLOPT_CAINFO, value, 1);
+
+  value = request_attr(request, id_capath);
+  if (RTEST(value)) set_string_option(s, CURLOPT_CAPATH, value, 1);
+
+  value = request_attr(request, id_cacert_blob);
+  if (RTEST(value)) set_blob_option(s, CURLOPT_CAINFO_BLOB, value);
 
   value = request_attr(request, id_buffer_size);
   if (RTEST(value)) setopt_or_raise(easy, CURLOPT_BUFFERSIZE, NUM2LONG(value));
@@ -1394,7 +1446,7 @@ static void drive_transfer(struct patron_session *s, enum drive_until until, lon
     if (!running) s->done = 1;
     if (s->done || drive_should_stop(s, until, read_from)) break;
 
-    if (s->read_timeout > 0) {
+    if (s->read_timeout > 0 && s->connected) {
       double left = s->last_activity + s->read_timeout - monotonic_now();
       if (left <= 0) {
         s->read_timed_out = 1;
@@ -1453,6 +1505,8 @@ static void begin_transfer(struct patron_session *s, VALUE request, int streamin
   s->done = 0;
   s->result = CURLE_OK;
   s->read_timed_out = 0;
+  s->connected = 0;
+  s->last_ulnow = 0;
   s->redeliver_skip = 0;
   s->read_limit = -1;
   SESSION_WRITE(s, header_buf, rb_str_buf_new(HEADER_BUFFER_INITIAL_CAPACITY));
@@ -1462,6 +1516,14 @@ static void begin_transfer(struct patron_session *s, VALUE request, int streamin
   /* A proxy's "200 Connection established" would otherwise trip the early head trigger;
    * HeaderParser keeps only the last response anyway */
   if (streaming) setopt_or_raise(s->easy, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
+  /* The certificates are collected unverified, for the caller to verify: nothing is sent
+   * over the connection, and libcurl never hands it to another transfer */
+  if (s->connect_only) {
+    setopt_or_raise(s->easy, CURLOPT_CONNECT_ONLY, 1L);
+    setopt_or_raise(s->easy, CURLOPT_CERTINFO, 1L);
+    setopt_or_raise(s->easy, CURLOPT_SSL_VERIFYPEER, 0L);
+    setopt_or_raise(s->easy, CURLOPT_SSL_VERIFYHOST, 0L);
+  }
 
   s->last_activity = monotonic_now();
   mc = curl_multi_add_handle(s->multi, s->easy);
@@ -1530,6 +1592,7 @@ static VALUE cleanup(VALUE self) {
   s->streaming = 0;
   s->paused = 0;
   s->read_timeout = 0.0;
+  s->connect_only = 0;
   s->busy = 0;
   return Qnil;
 }
@@ -1561,6 +1624,55 @@ static VALUE session_handle_request(VALUE self, VALUE request) {
   ensure_handles_for_this_process(s);
   claim(s);
   return rb_ensure(perform, (VALUE)&args, cleanup, self);
+}
+
+/* The certificates the server presented, as PEM Strings, the server's own first. libcurl
+ * reports each one as a list of "Name:value" fields, of which "Cert:" holds the PEM. */
+static VALUE certificates_from_certinfo(struct patron_session *s) {
+  struct curl_certinfo *certinfo = NULL;
+  VALUE certificates = rb_ary_new();
+  int i;
+
+  if (curl_easy_getinfo(s->easy, CURLINFO_CERTINFO, &certinfo) != CURLE_OK || !certinfo) return certificates;
+
+  for (i = 0; i < certinfo->num_of_certs; i++) {
+    struct curl_slist *field;
+    for (field = certinfo->certinfo[i]; field; field = field->next) {
+      if (strncmp(field->data, "Cert:", 5) == 0) {
+        rb_ary_push(certificates, rb_usascii_str_new_cstr(field->data + 5));
+        break;
+      }
+    }
+  }
+  return certificates;
+}
+
+static VALUE perform_handshake(VALUE ptr) {
+  struct perform_args *args = (struct perform_args *)ptr;
+  struct patron_session *s = args->s;
+
+  s->connect_only = 1;
+  begin_transfer(s, args->request, 0);
+  drive_transfer(s, UNTIL_DONE, 0);
+  raise_if_failed(s, 1);
+  return certificates_from_certinfo(s);
+}
+
+/*
+ * Connects to the server +request+ names, goes through the TLS handshake and returns the
+ * certificates the server presented, without verifying them and without sending a request.
+ *
+ * @param request [Patron::Request]
+ * @return [Array<String>] PEM certificates, the server's own first
+ */
+static VALUE session_handle_peer_certificates(VALUE self, VALUE request) {
+  struct patron_session *s = get_session(self);
+  struct perform_args args = { s, request };
+
+  raise_if_busy(s);
+  ensure_handles_for_this_process(s);
+  claim(s);
+  return rb_ensure(perform_handshake, (VALUE)&args, cleanup, self);
 }
 
 /*----------------------------------------------------------------------------*/
@@ -1918,6 +2030,7 @@ void Init_session_ext(void) {
 
   rb_define_private_method(cSession, "handle_request", session_handle_request, 1);
   rb_define_private_method(cSession, "transfer_start", session_transfer_start, 1);
+  rb_define_private_method(cSession, "handle_peer_certificates", session_handle_peer_certificates, 1);
   rb_define_private_method(cSession, "transfer_read", session_transfer_read, -1);
   rb_define_private_method(cSession, "transfer_finish", session_transfer_finish, 0);
   rb_define_private_method(cSession, "set_cookie_file", session_set_cookie_file, 1);

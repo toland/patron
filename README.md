@@ -137,6 +137,54 @@ This depends on the TLS library libcurl is built against: with GnuTLS these surf
 Client certificates are tested with the OpenSSL and LibreSSL backends - libcurl's Secure Transport backend
 can't load a PEM certificate from a file at all.
 
+The certificate and key can also be given as they are, with no file on disk, if libcurl's TLS
+backend supports that (OpenSSL does):
+
+```ruby
+sess.ssl_cert_blob = File.read("/path/to/client.pem")
+sess.ssl_key_blob = File.read("/path/to/client_key.pem")
+```
+
+`ssl_verify_hostname = false` accepts a certificate issued for another host name while still checking
+who signed it.
+
+### Trusting your own CAs
+
+There are two ways to tell a Session which CAs to trust, and they exclude each other: assigning one
+clears the other, and giving both to `Session.new` or to one request raises `ArgumentError`.
+
+The first is what libcurl takes natively, and the one to use: `cacert` is a PEM bundle, `capath` a
+directory of hashed certificates (as `openssl rehash` leaves it), `cacert_blob` the PEM text itself.
+`cacert` and `capath` can go together.
+
+```ruby
+sess.cacert = "/etc/ssl/private-ca.pem"
+sess.capath = "/etc/ssl/private-cas"
+sess.cacert_blob = ENV.fetch("PRIVATE_CA_PEM")
+```
+
+The second is `cert_store`, an `OpenSSL::X509::Store`, for when that is all you have:
+
+```ruby
+sess.cert_store = store # cacert, capath and cacert_blob are nil now
+sess.cacert = "/etc/ssl/private-ca.pem" # and cert_store is nil again
+```
+
+It costs more, because libcurl can't take a store, and Ruby can't list what a store holds (a store
+filled with `add_path` or `set_default_paths` only looks certificates up while it verifies). So:
+
+* Before the first request to a host, the Session makes a TLS handshake of its own to fetch the
+  server's certificates (`Session#peer_certificates`), sends nothing over that connection and closes it.
+* The store verifies those certificates in Ruby, with its flags, CRLs and `verify_callback`. If it
+  refuses them the request raises `Patron::CertificateVerificationError` and is never sent.
+* The CA the store vouched for them with goes to libcurl as the only CA to trust, and libcurl verifies
+  the real connection against it as usual, host name included.
+* The answer is remembered per store and host in the Session, so later requests skip the extra
+  handshake. A certificate the server switches to later is checked by libcurl against that CA, not by
+  the store again, unless it fails - then the store is asked once more.
+* It needs a libcurl TLS backend that reports the server's certificates and takes CAs from memory.
+  OpenSSL does both.
+
 ## Streaming responses
 
 `Session#stream` (and `get_stream`, `post_stream`, `put_stream`, `patch_stream`) yields the response as

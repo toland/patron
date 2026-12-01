@@ -15,7 +15,8 @@ module Patron
       ssl_version http_version ssl_cert ssl_cert_type ssl_key ssl_key_password
       ignore_content_length buffer_size download_byte_limit progress_callback
       automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
-      upload_data file_name multipart read_timeout
+      upload_data file_name multipart read_timeout capath ssl_verify_hostname ssl_cert_blob ssl_key_blob
+      cacert_blob
     ].freeze
 
     # Any HTTP token works as a verb; the ones libcurl does not know natively are sent as custom requests
@@ -25,7 +26,8 @@ module Patron
     attr_accessor :url, :username, :password, :file_name, :proxy, :proxy_type, :insecure, :dns_cache_timeout,
                   :ignore_content_length, :multipart, :cacert, :ssl_version, :http_version,
                   :automatic_content_encoding, :force_ipv4, :download_byte_limit, :low_speed_time,
-                  :low_speed_limit, :progress_callback, :ssl_cert, :ssl_cert_type, :ssl_key, :ssl_key_password
+                  :low_speed_limit, :progress_callback, :ssl_cert, :ssl_cert_type, :ssl_key, :ssl_key_password,
+                  :capath, :ssl_verify_hostname, :ssl_cert_blob, :ssl_key_blob, :cacert_blob
 
     attr_reader :action, :headers, :timeout, :connect_timeout, :max_redirects, :auth_type, :buffer_size, :upload_data,
                 :read_timeout
@@ -145,6 +147,18 @@ module Patron
 
     # @return [Hash{Symbol => Object}] every attribute by name
     def to_h = ATTRIBUTES.to_h { |name| [name, public_send(name)] }
+
+    # Secrets are left out, so that a Request in a log or an exception message does not give them away
+    SECRET_ATTRIBUTES = %i[password ssl_key_password ssl_key_blob].freeze
+
+    # @return [String] the attributes that are set, with the secrets among them redacted
+    def inspect
+      shown = to_h.filter_map do |name, value|
+        next if value.nil?
+        "#{name}=#{SECRET_ATTRIBUTES.include?(name) ? '[REDACTED]' : value.inspect}"
+      end
+      "#<#{self.class} #{shown.join(' ')}>"
+    end
 
     # @return [Boolean] whether the other request is configured identically
     def eql?(other)

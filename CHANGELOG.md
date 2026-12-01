@@ -1,5 +1,22 @@
 ### Unreleased
 
+* `Session#ssl_verify_hostname = false` accepts a server certificate issued for another host name while
+  still verifying its CA (libcurl's `CURLOPT_SSL_VERIFYHOST`)
+* `Session#capath`, a directory of CA certificates (`CURLOPT_CAPATH`)
+* `Session#cacert_blob`, the CA certificates themselves rather than a file of them (`CURLOPT_CAINFO_BLOB`)
+* `Session#cert_store`, an `OpenSSL::X509::Store` to verify servers with, for when there are no CA files
+  to give. The store verifies the certificates the server presents in a handshake of its own before the
+  first request to a host, and libcurl then trusts only the CA the store vouched for them with; a store
+  that refuses raises `Patron::CertificateVerificationError` before anything is sent. `cert_store` and
+  `cacert`/`capath`/`cacert_blob` are the two ways to name the CAs to trust, and assigning one clears the other
+* `Session#peer_certificates(url)` returns the certificates a server presents in the TLS handshake,
+  unverified, without sending a request (`CURLOPT_CONNECT_ONLY` with `CURLOPT_CERTINFO`)
+* `Session#ssl_cert_blob` and `#ssl_key_blob` take the client certificate and key themselves instead of
+  paths to them (`CURLOPT_SSLCERT_BLOB`, `CURLOPT_SSLKEY_BLOB`)
+* `read_timeout` bounds the wait for the server only. Its clock starts once the connection (and TLS
+  handshake) is up, so connecting is bounded by `connect_timeout` alone, and a request body being sent
+  counts as activity: a slow upload used to raise `Patron::TimeoutError` once it outlasted the timeout
+* `Request#inspect` and `Session#inspect` redact the password, the key password and the client key
 * `Response#headers`, and the headers and trailers of `ResponseStream` and `TransferStats`, are a
   `Patron::Headers` - a Hash whose lookups ignore the case of the header name, since HTTP/2, HTTP/3 and
   Puma 8 send header names lowercase where most other servers capitalize them. The keys stay as they were

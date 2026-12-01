@@ -436,6 +436,24 @@ describe "Patron::Session#stream", :session do
       expect(session.get("/slow-chunks?count=4&delay=0.1").body.bytesize).to eq(4096)
     end
 
+    it "does not count the time spent sending a slow request body", :timing do
+      # Six pieces with 0.2 s between them, each one well inside the read timeout, the upload not
+      slow_body = Class.new do
+        def initialize = @pieces = Array.new(6) { 'x' * 1024 }
+        def size = 6 * 1024
+
+        def read(_length = nil, buffer = nil)
+          piece = @pieces.shift or return nil
+          sleep 0.2
+          buffer ? buffer.replace(piece) : piece
+        end
+      end.new
+
+      response = session.request(:put, "/testpost", { 'Content-Type' => 'application/octet-stream' },
+                                 data: slow_body, read_timeout: 0.5)
+      expect(readback(response.body).body.bytesize).to eq(6 * 1024)
+    end
+
     it "is validated by Request" do
       expect { session.request(:get, "/test", {}, read_timeout: 0) }.to raise_error(ArgumentError)
       expect { session.request(:get, "/test", {}, read_timeout: -1) }.to raise_error(ArgumentError)
