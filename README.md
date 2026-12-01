@@ -342,19 +342,6 @@ Options Faraday sets on the connection or the request take precedence over the b
 idle Sessions are kept (`f.adapter :patron, max_idle_sessions: 32` for more), and cookies, if you
 turn them on in the block, are kept per Session.
 
-`ssl.cert_store` takes what libcurl takes natively - the path of a PEM bundle of CAs, the path of a
-directory of hashed CAs, or the PEM text of a bundle - the same as `ca_file` and `ca_path`. If you
-build an `OpenSSL::X509::Store` from files, pass those files instead.
-
-Passing the store itself works too, if you really have to, but it costs more. libcurl can't take an
-`OpenSSL::X509::Store`, and Ruby has no way to list what a store holds; a store filled with `add_path`
-or `set_default_paths` only looks certificates up while it verifies. So before the first request to
-a host the adapter fetches the server's certificates in a handshake of its own, sending nothing, and
-lets the store verify them in Ruby - its CRLs, flags and `verify_callback` included. The CA the store
-vouched for them with then goes to libcurl as the only one it trusts, and libcurl verifies the
-request's connection against it as usual, host name included. If `ca_file` or `ca_path` is given too,
-those are used instead.
-
 What the adapter can't do: `ssl.max_version`, `ssl.ciphers`, `write_timeout`, `bind` and parallel requests. A
 Content-Encoding libcurl doesn't know fails the request, where Net::HTTP would hand over the
 encoded body; turn `automatic_content_encoding` off in the block for servers that send those.
@@ -365,6 +352,48 @@ HTTPS server of their own - with Patron as the default adapter. To run them loca
 ```
 docker compose -f spec/faraday_integration/compose.yml run --rm specs
 ```
+
+### Trusting your own CAs
+
+Give libcurl the CA certificates the way it takes them natively: a PEM bundle, or a directory of
+hashed certificates (as `openssl rehash` or `c_rehash` leaves it). `ssl.cert_store` takes either path,
+or the PEM text of a bundle, and `ca_file` and `ca_path` do the same:
+
+```ruby
+Faraday.new(url, ssl: { cert_store: "/etc/ssl/private-ca.pem" })     # same as ca_file:
+Faraday.new(url, ssl: { cert_store: "/etc/ssl/private-cas" })        # same as ca_path:
+Faraday.new(url, ssl: { cert_store: ENV.fetch("PRIVATE_CA_PEM") })   # PEM text, nothing on disk
+```
+
+Only these CAs are trusted then, not the system ones. If you build an `OpenSSL::X509::Store` from
+files today, pass those files instead - that is the recommended way, and it costs nothing extra.
+
+An `OpenSSL::X509::Store` works too, as a fallback for when you have nothing else:
+
+```ruby
+store = OpenSSL::X509::Store.new
+store.add_file("/etc/ssl/private-ca.pem")
+store.flags = OpenSSL::X509::V_FLAG_CRL_CHECK
+store.add_crl(crl)
+Faraday.new(url, ssl: { cert_store: store })
+```
+
+It is slower, because libcurl can't take a store, and Ruby can't list what a store holds (a store
+filled with `add_path` or `set_default_paths` only looks certificates up while it verifies). So:
+
+* Before the first request to a host, the adapter makes a TLS handshake of its own to fetch the
+  server's certificates, sends nothing over that connection and closes it.
+* The store verifies those certificates in Ruby, with its flags, CRLs and `verify_callback`. If it
+  refuses them the request fails with `Faraday::SSLError` and is never sent.
+* The CA the store vouched for them with goes to libcurl as the only CA to trust, and libcurl verifies
+  the real connection against it as usual, host name included.
+* The answer is remembered per store and host, so later requests skip the extra handshake. A
+  certificate the server switches to later is checked by libcurl against that CA, not by the store
+  again, unless it fails - then the store is asked once more.
+* It needs a libcurl TLS backend that reports the server's certificates and takes CAs from memory.
+  OpenSSL does both.
+
+If `ca_file` or `ca_path` is given along with a store, those are used and the store is not.
 
 ## Ractors
 
