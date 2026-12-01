@@ -46,7 +46,8 @@ module Patron
     attr_reader :error
 
     # Drives the pack until this transfer is done, like Thread#join. Other transfers of the pack
-    # progress meanwhile, and the stream blocks of the pack run.
+    # progress meanwhile, and the stream blocks of the pack run. One fiber drives a pack: joining
+    # from a second fiber of the same thread raises Patron::Error, and from another thread too.
     #
     # @param limit [Numeric, nil] seconds to wait at most
     # @return [self, nil] self once done, nil when the limit passed first

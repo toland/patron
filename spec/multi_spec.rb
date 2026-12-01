@@ -225,6 +225,30 @@ describe "Patron::Multi", :session do
       expect(transfer.response.status).to eq(200)
     end
 
+    it "refuses a second fiber of this thread as the driver, and lets the driving one re-enter" do
+      multi = session.multi
+      multi.get("/test")
+      slow = multi.get("/timeout?millis=300")
+      from_another_fiber = []
+      rejoined = []
+      multi.each do |_transfer|
+        # the pack is being driven by this fiber for the whole of #each
+        from_another_fiber << Fiber.new do
+          begin
+            multi.join_all
+          rescue Patron::Error => e
+            e
+          end
+        end.resume
+        # ... while the driving fiber itself may re-enter the drive loop
+        rejoined << slow.join(0.01)
+      end
+      expect(from_another_fiber).to all(be_a(Patron::Error))
+      expect(from_another_fiber.first.message).to match(/another fiber/)
+      expect(rejoined.last).to equal(slow)
+      expect(multi.done?).to be(true)
+    end
+
     it "closes with the transfers in flight aborted, then refuses more requests" do
       multi = session.multi
       doomed = multi.get("/timeout?millis=3000")

@@ -12,8 +12,10 @@ module Patron
   # their bytes arrive, each block in a fiber of its own, while the pack is driven.
   #
   # The pack is driven by #join_all, by #each, and by Transfer#join: whichever of them you call,
-  # every transfer of the pack progresses and every stream block runs. The Session is busy from
-  # the first verb call until all transfers are done or the pack is closed.
+  # every transfer of the pack progresses and every stream block runs. One fiber does that driving:
+  # a second fiber of the same thread that tries while the first is parked raises Patron::Error, and
+  # another thread is refused by the Session itself. The Session is busy from the first verb call
+  # until all transfers are done or the pack is closed.
   #
   # Enumerable over the transfers in the order they complete.
   class Multi
@@ -30,6 +32,8 @@ module Patron
       @open = false
       @closed = false
       @running = nil
+      @driver = nil
+      @driver_thread = nil
     end
 
     # Starts a request in the pack. Same arguments as Session#request.
@@ -42,6 +46,14 @@ module Patron
     # Starts a streamed request in the pack. The block receives the Patron::ResponseStream once the
     # head has arrived and runs, in a fiber of its own, while the pack is driven; the transfer is
     # done when the block has returned. Same arguments as Session#stream.
+    #
+    # The fiber is a blocking one, so under a Fiber scheduler the block must not wait for anything
+    # that needs the scheduler to make progress: an Async::LimitedQueue whose consumer has fallen
+    # behind, a Semaphore, a Condition or a sleep meant as a reactor sleep deadlock the whole reactor
+    # from in there ("No live threads left. Deadlock?"), since the fiber cannot yield to it. Handing
+    # chunks to a task over an unbounded Async::Queue is safe, because the enqueue never waits; the
+    # back-pressure a block has by default - a block that does not read holds its transfer back - is
+    # what you give up by doing so. Blocking IO of the block's own is fine and blocks the thread.
     #
     # @yieldparam stream [Patron::ResponseStream]
     # @return [Patron::Transfer]
@@ -87,20 +99,24 @@ module Patron
     end
 
     # Yields the transfers in the order they complete, driving the pack between yields. The block
-    # runs between libcurl's own iterations, never inside one. Failed transfers are yielded too.
+    # runs between libcurl's own iterations, never inside one, and may join transfers of this pack
+    # itself: re-entering the drive loop from the driving fiber is allowed. Failed transfers are
+    # yielded too.
     #
     # @yieldparam transfer [Patron::Transfer]
     # @return [self, Enumerator]
     def each
       return enum_for(:each) unless block_given?
       index = 0
-      loop do
-        while index < @completed.size
-          yield @completed[index]
-          index += 1
+      driving do
+        loop do
+          while index < @completed.size
+            yield @completed[index]
+            index += 1
+          end
+          break if done?
+          drive_once(nil)
         end
-        break if done?
-        drive_once(nil)
       end
       self
     end
@@ -172,12 +188,38 @@ module Patron
       @running = previous
     end
 
-    def drive_until(limit)
+    def drive_until(limit, &condition)
       deadline = limit && monotonic + limit
-      loop do
-        return true if yield
-        return false if deadline && monotonic >= deadline
-        drive_once(deadline && deadline - monotonic)
+      driving do
+        loop do
+          return true if condition.call
+          return false if deadline && monotonic >= deadline
+          drive_once(deadline && deadline - monotonic)
+        end
+      end
+    end
+
+    # One fiber drives a pack. Another fiber of the same thread that started driving while this one
+    # was parked in the Fiber scheduler would advance the same transfers and race it over which of
+    # them sees one complete, so it is refused. Re-entering from the driving fiber itself is not:
+    # that is a join from inside an #each block, which is allowed. Another thread never gets here,
+    # since the C side refuses the pack to anyone but the thread it belongs to, with its own message.
+    def driving
+      if @running
+        raise Patron::Error, "Cannot join a pack from inside one of its stream blocks; the block is already being driven"
+      end
+      if @driver && @driver_thread.equal?(Thread.current) && !@driver.equal?(Fiber.current)
+        raise Patron::Error, "This pack is already being driven by another fiber of this thread; one fiber drives a pack"
+      end
+      previous = @driver
+      previous_thread = @driver_thread
+      @driver = Fiber.current
+      @driver_thread = Thread.current
+      begin
+        yield
+      ensure
+        @driver = previous
+        @driver_thread = previous_thread
       end
     end
 
