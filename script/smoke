@@ -1,0 +1,115 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# A smoke test for a build of the extension: no spec suite, no servers of the suite's, and nothing
+# on the network beyond one socket of its own. It proves that the extension loaded, that the handles
+# initialise, that libcurl's errors map onto ours, that a paused transfer resumes, and that all of
+# that still holds in a forked child - the handles have to be remade after a fork, and that is a
+# part platforms differ on. A second, not the minute and a half the suite takes.
+#
+# It is for a libcurl the suite does not get run against: one you built yourself, one your distro
+# ships that nobody tests, the Homebrew keg rather than the SDK on a Mac. It found the 8.16.0 pause
+# regression that way. The suite is still the coverage - this is the five seconds before it.
+#
+#   bundle exec rake compile && bundle exec ruby script/smoke
+
+$LOAD_PATH.unshift File.expand_path("../lib", __dir__)
+require "patron"
+require "socket"
+
+DEAD = "http://127.0.0.1:1" # the discard port, where nothing is listening
+@failed = 0
+
+def check(what)
+  yield
+  puts "ok    #{what}"
+rescue Exception => e # a smoke test reports everything, including what it was not looking for
+  puts "FAIL  #{what}"
+  puts "      #{e.class}: #{e.message}"
+  puts e.backtrace.take(5).map { |line| "      #{line}" }.join("\n")
+  @failed += 1
+end
+
+def refuses_to_connect
+  yield
+  raise "expected a connection failure, got a response"
+rescue Patron::ConnectionFailed
+  :refused
+end
+
+# A body read in smaller pieces than libcurl delivers them is what makes a stream pause and unpause
+# its transfer, and that is the part which differs between libcurl versions. One socket of our own
+# is enough to ask the question
+def with_a_server(chunks:, size:)
+  server = TCPServer.new("127.0.0.1", 0)
+  thread = Thread.new do
+    connection = server.accept
+    connection.readpartial(8192) # the request, which we do not care about
+    connection.write("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" \
+                     "Content-Length: #{chunks * size}\r\n\r\n")
+    chunks.times do |i|
+      connection.write((65 + i).chr * size)
+      connection.flush
+      sleep 0.02
+    end
+    connection.close
+  rescue StandardError
+    nil
+  end
+  yield "http://127.0.0.1:#{server.addr[1]}/"
+ensure
+  thread&.kill
+  server&.close
+end
+
+puts Patron.libcurl_version
+puts "Patron #{Patron::VERSION} on ruby #{RUBY_VERSION} (#{RUBY_PLATFORM})"
+
+check "the extension reports a libcurl and its features" do
+  raise "no libcurl version" if Patron.libcurl_version.to_s.empty?
+  raise "no feature list" if Patron.libcurl_features.empty?
+end
+
+check "a plain request maps a refused connection onto Patron::ConnectionFailed" do
+  refuses_to_connect { Patron::Session.new(timeout: 5, connect_timeout: 2).get(DEAD) }
+end
+
+check "a streamed request fails the same way, through the streaming entry point" do
+  session = Patron::Session.new(timeout: 5, connect_timeout: 2)
+  refuses_to_connect { session.stream(:get, DEAD) { |stream| stream.read } }
+end
+
+check "a streamed body arrives whole and in order when read in small pieces" do
+  with_a_server(chunks: 3, size: 4096) do |url|
+    session = Patron::Session.new(timeout: 10, connect_timeout: 2)
+    received = +""
+    buffer = +""
+    stats = session.get_stream(url) do |stream|
+      received << buffer while stream.read(100, buffer)
+    end
+    expected = 3.times.map { |i| (65 + i).chr * 4096 }.join
+    raise "got #{received.bytesize} bytes of #{expected.bytesize}" unless received.bytesize == expected.bytesize
+    raise "the body came back out of order" unless received == expected
+    raise "the transfer says it did not complete" unless stats.complete?
+  end
+end
+
+check "the handles are remade after a fork, in the child and in the parent" do
+  session = Patron::Session.new(timeout: 5, connect_timeout: 2)
+  refuses_to_connect { session.get(DEAD) } # a live handle for the child to inherit
+
+  pid = fork do
+    # The child inherits handles it may not use, so Patron has to notice that the pid changed
+    refuses_to_connect { session.get(DEAD) }
+    exit!(0)
+  rescue Exception
+    exit!(1)
+  end
+  _, status = Process.wait2(pid)
+  raise "the child exited #{status.exitstatus.inspect}" unless status.exitstatus&.zero?
+
+  refuses_to_connect { session.get(DEAD) } # and the parent's own handles still work
+end
+
+puts @failed.zero? ? "\nsmoke passed" : "\n#{@failed} smoke check(s) failed"
+exit(@failed.zero? ? 0 : 1)
