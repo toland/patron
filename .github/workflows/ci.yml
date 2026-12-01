@@ -4,6 +4,13 @@ on: [push, pull_request]
 
 jobs:
   test:
+    # A branch of this repository with a pull request open on it gets both a push event and a
+    # pull_request event for the same commit, so every job ran twice: twice the Linux minutes, and
+    # on macOS two runners asked for where one would do. On this plan the second one tends to sit in
+    # the queue until it is cancelled, which then paints the pull request red for a job that never
+    # ran a step. So: the push event covers our own branches, and the pull_request event is left to
+    # the forks, which have no push event here. Every job carries this - a workflow cannot.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     name: Specs - Ruby ${{ matrix.ruby }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     # The specs take 90 seconds; the rest is brew on the macOS runner, which is the slow part
@@ -57,6 +64,7 @@ jobs:
         PATRON_EXAMPLE_TIMEOUT: "30"
 
   werror:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     name: Compile with -Werror on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 6
@@ -81,6 +89,7 @@ jobs:
       run: bundle exec rake compile -- --enable-werror
 
   old-libcurl:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     name: Specs - Debian bookworm (libcurl 7.88)
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -106,6 +115,7 @@ jobs:
         PATRON_EXAMPLE_TIMEOUT: "30"
 
   alpine:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     name: Specs - Alpine (musl), Ruby 4.0
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -136,6 +146,7 @@ jobs:
         cd / && ruby -rpatron -e 'puts Patron.libcurl_version'
 
   gc-stress:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     name: Specs under GC stress and compaction
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -161,6 +172,7 @@ jobs:
   # ASan's own allocator when Ruby's GC unmaps heap pages, before a single spec runs
 
   valgrind:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     name: Specs under valgrind memcheck
@@ -197,6 +209,7 @@ jobs:
           ruby -S rspec --tag ~timing --tag ~fibers --tag ~ractors
 
   malloc-check:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 8
     name: Specs with glibc malloc checking
@@ -223,6 +236,7 @@ jobs:
         PATRON_EXAMPLE_TIMEOUT: "30"
 
   gem:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     name: Build and install the gem, check docs
     runs-on: ubuntu-latest
     timeout-minutes: 6
