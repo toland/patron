@@ -2,6 +2,10 @@
 
 * `Session#cacert` is `cert_bundle_path` now, the path to a PEM bundle of CA certificates. `cacert` still
   works - as a Session or Request attribute, a `Session.new` keyword and a request option - and warns once
+* The CA and client certificate attributes check what they are given as it is assigned, and raise on the
+  spot when it is plainly meant for another one: `cert_bundle` takes only PEM text (a path, DER or a
+  non-String raise, saying what to use instead), `cert_bundle_path` and `cert_directory_path` refuse PEM
+  text, and `client_cert` and `client_key` refuse a path to an existing file
 * `Session#verify_hostname = false` accepts a server certificate issued for another host name while
   still verifying its CA (libcurl's `CURLOPT_SSL_VERIFYHOST`)
 * `Session#cert_directory_path`, a directory of CA certificates (`CURLOPT_CAPATH`)

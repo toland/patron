@@ -187,6 +187,31 @@ filled with `add_path` or `set_default_paths` only looks certificates up while i
 * It needs a libcurl TLS backend that reports the server's certificates and takes CAs from memory.
   OpenSSL does both.
 
+### What the TLS attributes take
+
+They are Session attributes, `Session.new` keywords and per-request options alike.
+
+| Attribute | Takes | Example | libcurl option |
+|---|---|---|---|
+| `cert_bundle_path` | path to a PEM file of CA certificates (was `cacert`) | `"/etc/ssl/private-ca.pem"` | `CURLOPT_CAINFO` |
+| `cert_directory_path` | path to a directory of hashed CA certificates | `"/etc/ssl/private-cas"` | `CURLOPT_CAPATH` |
+| `cert_bundle` | the PEM text of one or more CA certificates | `ca.to_pem` | `CURLOPT_CAINFO_BLOB` |
+| `cert_store` | an `OpenSSL::X509::Store` | `OpenSSL::X509::Store.new.tap(&:set_default_paths)` | none, see above |
+| `verify_hostname` | `false` to skip only the host name check | `false` | `CURLOPT_SSL_VERIFYHOST` |
+| `ssl_cert` | path to the client certificate file | `"/path/to/client.p12"` | `CURLOPT_SSLCERT` |
+| `client_cert` | the client certificate itself, PEM text or PKCS#12 bytes | `File.binread("client.p12")` | `CURLOPT_SSLCERT_BLOB` |
+| `ssl_cert_type` | the form of `ssl_cert` or `client_cert`: `"PEM"` (default), `"DER"` or `"P12"` | `"P12"` | `CURLOPT_SSLCERTTYPE` |
+| `ssl_key` | path to the PEM private key, unless it is in the certificate | `"/path/to/client_key.pem"` | `CURLOPT_SSLKEY` |
+| `client_key` | the PEM text of the private key itself | `ENV.fetch("CLIENT_KEY_PEM")` | `CURLOPT_SSLKEY_BLOB` |
+| `ssl_key_password` | the password of an encrypted key | `"secret"` | `CURLOPT_KEYPASSWD` |
+
+What is plainly meant for another attribute raises as soon as it is assigned, not on the first
+request. `cert_bundle` raises `TypeError` for anything but a String, and `ArgumentError` for a String
+with no PEM certificate in it - a path to a file or a directory (pointing at `cert_bundle_path` or
+`cert_directory_path`), DER (with how to convert it: `OpenSSL::X509::Certificate.new(der).to_pem`) or
+anything else. `cert_bundle_path` and `cert_directory_path` raise `ArgumentError` for PEM text, and
+`client_cert` and `client_key` for a path to an existing file. Whether a path exists is left to libcurl.
+
 ## Streaming responses
 
 `Session#stream` (and `get_stream`, `post_stream`, `put_stream`, `patch_stream`) yields the response as

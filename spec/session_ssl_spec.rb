@@ -3,6 +3,7 @@
 require 'fileutils'
 require 'tmpdir'
 require 'openssl'
+require 'pathname'
 require 'stringio'
 
 describe Patron::Session, :session do
@@ -466,6 +467,83 @@ describe Patron::Session, :session do
 
       expect(@session.request(:get, "http://localhost:#{HTTP_PORT}/test").status).to eq(200)
       expect(@session.request(:get, "/test", {}, insecure: true).status).to eq(200)
+    end
+  end
+
+  describe "checking what the TLS attributes are given" do
+    let(:certs) { File.join(__dir__, 'support', 'certs') }
+    let(:ca_file) { File.join(certs, 'cacert.pem') }
+    let(:pem) { File.read(ca_file) }
+
+    it "takes PEM text as cert_bundle, and nil to unset it" do
+      @session.cert_bundle = pem
+      expect(@session.cert_bundle).to eq(pem)
+      @session.cert_bundle = nil
+      expect(@session.cert_bundle).to be_nil
+    end
+
+    it "refuses a cert_bundle that is not a String, pointing at what takes it" do
+      expect { @session.cert_bundle = 42 }.to raise_error(TypeError, /PEM text.*not Integer.*cert_bundle_path.*cert_directory_path.*cert_store/)
+      expect { @session.cert_bundle = Pathname(ca_file) }.to raise_error(TypeError, /give the path ".*cacert\.pem" to cert_bundle_path/)
+      expect { @session.cert_bundle = OpenSSL::X509::Store.new }.to raise_error(TypeError, /cert_store=/)
+    end
+
+    it "refuses a path as cert_bundle, naming the attribute it goes to" do
+      expect { @session.cert_bundle = ca_file }.to raise_error(ArgumentError, /not a path - give ".*cacert\.pem" to cert_bundle_path/)
+      expect { @session.cert_bundle = certs }.to raise_error(ArgumentError, /give the directory ".*certs" to cert_directory_path/)
+    end
+
+    it "refuses DER as cert_bundle, saying how to convert it" do
+      der = OpenSSL::X509::Certificate.new(pem).to_der
+      expect { @session.cert_bundle = der }
+        .to raise_error(ArgumentError, /looks like DER.*OpenSSL::X509::Certificate\.new\(der\)\.to_pem/)
+    end
+
+    it "refuses text with no PEM certificate in it as cert_bundle" do
+      expect { @session.cert_bundle = "not a certificate" }
+        .to raise_error(ArgumentError, /-----BEGIN CERTIFICATE-----.*no certificate in this; for a path/)
+      expect { @session.cert_bundle = File.read(File.join(certs, 'client_key.pem')) }
+        .to raise_error(ArgumentError, /no certificate in this/)
+    end
+
+    it "checks cert_bundle in Session.new, Request.new and a request, before anything is sent" do
+      expect { Patron::Session.new(cert_bundle: "nope") }.to raise_error(ArgumentError, /cert_bundle takes/)
+      expect { Patron::Request.new(cert_bundle: ca_file) }.to raise_error(ArgumentError, /cert_bundle_path/)
+      expect { Patron::Request.new.cert_bundle = 42 }.to raise_error(TypeError)
+      expect(@session).not_to receive(:handle_request)
+      expect { @session.request(:get, "/test", {}, cert_bundle: ca_file) }.to raise_error(ArgumentError, /cert_bundle_path/)
+      expect { @session.get_stream("/test", cert_bundle: "nope") { } }.to raise_error(ArgumentError, /cert_bundle takes/)
+    end
+
+    it "refuses PEM text as cert_bundle_path or cert_directory_path, pointing at cert_bundle" do
+      expect { @session.cert_bundle_path = pem }.to raise_error(ArgumentError, /path to a PEM file.*not PEM text - give the PEM text to cert_bundle/)
+      expect { @session.cert_directory_path = pem }.to raise_error(ArgumentError, /path to a directory.*give the PEM text to cert_bundle/)
+      expect { Patron::Request.new(cert_bundle_path: pem) }.to raise_error(ArgumentError, /cert_bundle/)
+      expect { @session.request(:get, "/test", {}, cert_directory_path: pem) }.to raise_error(ArgumentError, /cert_bundle/)
+      Ractor.current[:patron_compat_warned] = { cacert: true }
+      expect { @session.cacert = pem }.to raise_error(ArgumentError, /cert_bundle_path takes the path/)
+    end
+
+    it "does not check that a CA path exists, leaving that to libcurl" do
+      @session.cert_bundle_path = "/does/not/exist.pem"
+      @session.cert_directory_path = Pathname("/does/not/exist")
+      expect(@session.cert_directory_path).to eq(Pathname("/does/not/exist"))
+    end
+
+    it "refuses a path as client_cert or client_key, pointing at ssl_cert and ssl_key" do
+      cert_file = File.join(certs, 'client_cert.pem')
+      expect { @session.client_cert = cert_file }.to raise_error(ArgumentError, /not a path to it - give ".*client_cert\.pem" to ssl_cert/)
+      expect { @session.client_cert = Pathname(cert_file) }.to raise_error(ArgumentError, /to ssl_cert/)
+      expect { @session.client_key = File.join(certs, 'client_key.pem') }.to raise_error(ArgumentError, /to ssl_key/)
+      expect { Patron::Request.new(client_key: Pathname(cert_file)) }.to raise_error(ArgumentError, /to ssl_key/)
+    end
+
+    it "takes the certificate and key themselves as client_cert and client_key, PEM or PKCS#12" do
+      @session.client_cert = File.read(File.join(certs, 'client_cert.pem'))
+      @session.client_key = File.read(File.join(certs, 'client_key.pem'))
+      @session.ssl_cert_type = "P12"
+      @session.client_cert = File.binread(File.join(certs, 'client.p12'))
+      expect(@session.client_cert).to eq(File.binread(File.join(certs, 'client.p12')))
     end
   end
 

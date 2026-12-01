@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'patron/util'
+require 'patron/tls_checks'
 
 module Patron
 
@@ -24,13 +25,13 @@ module Patron
 
     # Attributes without validation of their own
     attr_accessor :url, :username, :password, :file_name, :proxy, :proxy_type, :insecure, :dns_cache_timeout,
-                  :ignore_content_length, :multipart, :cert_bundle_path, :ssl_version, :http_version,
+                  :ignore_content_length, :multipart, :ssl_version, :http_version,
                   :automatic_content_encoding, :force_ipv4, :download_byte_limit, :low_speed_time,
                   :low_speed_limit, :progress_callback, :ssl_cert, :ssl_cert_type, :ssl_key, :ssl_key_password,
-                  :cert_directory_path, :verify_hostname, :client_cert, :client_key, :cert_bundle
+                  :verify_hostname
 
     attr_reader :action, :headers, :timeout, :connect_timeout, :max_redirects, :auth_type, :buffer_size, :upload_data,
-                :read_timeout
+                :read_timeout, :cert_bundle_path, :cert_directory_path, :cert_bundle, :client_cert, :client_key
 
     # Defaults to a GET with no timeouts and unlimited redirects. Attributes may be given as
     # keywords; `action` and `multipart` are applied first since `upload_data=` depends on them.
@@ -51,6 +52,35 @@ module Patron
 
       %i[action multipart].each { |first| public_send("#{first}=", attributes[first]) if attributes.key?(first) }
       attributes.each { |name, value| public_send("#{name}=", value) unless %i[action multipart].include?(name) }
+    end
+
+    # The TLS attributes are checked as they are assigned, as on Session: see Session#cert_bundle_path=,
+    # Session#cert_directory_path=, Session#cert_bundle=, Session#client_cert= and Session#client_key=
+    # for what each takes and what raises
+
+    # @param path [String, Pathname, nil] the path to a PEM file of CA certificates (`CURLOPT_CAINFO`)
+    def cert_bundle_path=(path)
+      @cert_bundle_path = TLSChecks.ca_path(:cert_bundle_path, path)
+    end
+
+    # @param path [String, Pathname, nil] the path to a directory of hashed CA certificates (`CURLOPT_CAPATH`)
+    def cert_directory_path=(path)
+      @cert_directory_path = TLSChecks.ca_path(:cert_directory_path, path)
+    end
+
+    # @param pem [String, nil] the PEM text of one or more CA certificates (`CURLOPT_CAINFO_BLOB`)
+    def cert_bundle=(pem)
+      @cert_bundle = TLSChecks.cert_bundle(pem)
+    end
+
+    # @param certificate [String, nil] PEM text, or PKCS#12 bytes with #ssl_cert_type "P12" (`CURLOPT_SSLCERT_BLOB`)
+    def client_cert=(certificate)
+      @client_cert = TLSChecks.client_credential(:client_cert, certificate, ssl_cert_type)
+    end
+
+    # @param key [String, nil] the PEM text of the private key (`CURLOPT_SSLKEY_BLOB`)
+    def client_key=(key)
+      @client_key = TLSChecks.client_credential(:client_key, key, ssl_cert_type)
     end
 
     # Set the type of authentication to use for this request.
