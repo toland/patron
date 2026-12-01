@@ -162,7 +162,8 @@ module Patron
     end
 
     # Sets how long to wait for the next piece of the response, counted from the previous one
-    # (or from the start of the request), as opposed to #timeout which bounds the whole transfer.
+    # (or from when the connection is up), as opposed to #timeout which bounds the whole transfer.
+    # Connecting, a redirect's next hop included, is left to #connect_timeout.
     # Exceeding it raises Patron::TimeoutError.
     #
     # @param seconds [#to_f, nil] fractional seconds allowed, nil for no limit

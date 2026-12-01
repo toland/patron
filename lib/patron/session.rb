@@ -192,7 +192,8 @@ module Patron
     #
     #   session.verify_hostname = false
     #
-    # libcurl's `CURLOPT_SSL_VERIFYHOST` (0 for `false`).
+    # libcurl's `CURLOPT_SSL_VERIFYHOST` (0 for `false`). With a #cert_store, which checks the name
+    # itself, `false` has it skip that check the same way.
     #
     # @return [Boolean, nil] `nil` (the default) and `true` verify the name, `false` does not
     attr_accessor :verify_hostname
@@ -318,8 +319,9 @@ module Patron
 
     # @return [Numeric, nil] how long to wait for the next piece of the response, in seconds,
     #    counted from the previous one. Unlike #timeout it does not bound the whole transfer,
-    #    which makes it the one to use for streams. Defaults to nil, no limit. Exceeding it
-    #    raises Patron::TimeoutError.
+    #    which makes it the one to use for streams. Connecting does not count, for a redirect's
+    #    next hop neither (#connect_timeout bounds that), and sending the request body counts as
+    #    activity. Defaults to nil, no limit. Exceeding it raises Patron::TimeoutError.
     # @see Patron::Request#read_timeout=
     attr_accessor :read_timeout
 
