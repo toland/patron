@@ -874,6 +874,7 @@ describe Patron::Session, :session do
     end
 
     it "presents a certificate and key given as blobs instead of paths" do
+      skip "libcurl's GnuTLS backend does not take them from memory" if gnutls
       @session.client_cert = File.read(File.join(certs, 'client_cert.pem'))
       @session.ssl_cert_type = 'PEM'
       @session.client_key = File.read(File.join(certs, 'client_key.pem'))
@@ -882,9 +883,27 @@ describe Patron::Session, :session do
     end
 
     it "presents a PKCS#12 blob" do
+      skip "libcurl's GnuTLS backend does not take them from memory" if gnutls
       response = @session.request(:get, "/peercert", {},
         client_cert: File.binread(File.join(certs, 'client.p12')), ssl_cert_type: 'P12', ssl_key_password: 'patron')
       expect(response.body).to include('CN=patron-test-client')
+    end
+
+    it "raises ClientCertificateError for an encrypted key from memory without its password, rather than crash" do
+      skip "libcurl's GnuTLS backend does not take them from memory" if gnutls
+      @session.client_cert = File.read(File.join(certs, 'client_cert.pem'))
+      @session.client_key = File.read(File.join(certs, 'client_key.pem'))
+      expect { @session.get("/peercert") }.to raise_error(Patron::ClientCertificateError)
+      expect { @session.request(:get, "/peercert", {}, client_key: nil, client_cert: File.read(File.join(certs, 'client_key.pem'))) }
+        .to raise_error(Patron::ClientCertificateError)
+    end
+
+    it "refuses a client certificate or key from memory with libcurl's GnuTLS backend, which would leave them out" do
+      skip "only GnuTLS leaves them out" unless gnutls
+      expect { @session.request(:get, "/peercert", {}, client_cert: File.read(File.join(certs, 'client_cert.pem'))) }
+        .to raise_error(Patron::ClientCertificateError, /client_cert needs .* GnuTLS.* to ssl_cert instead/)
+      expect { @session.request(:get, "/peercert", {}, client_key: File.read(File.join(certs, 'client_key.pem'))) }
+        .to raise_error(Patron::ClientCertificateError, /client_key needs .* GnuTLS.* to ssl_key instead/)
     end
 
     it "fails when no client certificate is presented" do
