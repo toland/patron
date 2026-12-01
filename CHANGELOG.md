@@ -20,6 +20,19 @@
 * The streaming verbs work on a pack as well: the block runs in a fiber of its own as the bytes arrive, so
   several streams are consumed interleaved alongside the buffered requests of the same pack, and the
   transfer's `stats` is the `TransferStats` receipt once the block has returned
+* A pack belongs to the thread that started it: a `Transfer` cannot be joined from another thread while the
+  pack is in flight. The Session is free again between rounds, so it (and the pack) may move on to another
+  thread then, as a Session always could. One fiber drives a pack - `join`, `join_all` and `each` all drive
+  it - and a second fiber of the same thread that starts driving while the first is parked waiting for the
+  network raises `Patron::Error` instead of racing it. The driving fiber may re-enter, so a join from inside
+  an `each` block still works
+* Pack requests do not go through `Session#request`, so gems that wrap it - sniffer, newrelic_patron,
+  webmock - do not see them: instrumentation, recording and stubbing cover plain requests only. A request
+  that has to be visible to them has to stay outside a pack
+* The stream blocks of a pack run in blocking fibers, which under a Fiber scheduler means that waiting for
+  anything inside a block blocks the reactor thread, and that a reactor primitive which waits (an
+  `Async::LimitedQueue` with a consumer fallen behind, a `Semaphore`, a `Condition`) deadlocks the reactor
+  from in there. The README has the shape to use instead
 * The verb methods moved from `Session` into the `Patron::Verbs` module, which `Session` includes; nothing
   changes for callers, and `Session#request` stays where instrumentation wraps it
 * `Session#warm_up(path)` opens the connection ahead of the first real request with a HEAD whose response

@@ -266,6 +266,12 @@ use it. Either way, a Session that lives on between requests keeps its connectio
 
 A checked-out Session can run several requests at once as a pack, see [Parallel requests](#parallel-requests).
 
+A pack is bound a little tighter than the Session it came from: it belongs to the thread that started it. A
+`Transfer` cannot be joined from another thread while the pack is in flight - that raises `Patron::Error`
+("The pack belongs to another thread") - so a pack is not a work queue to hand out to worker threads. Once
+every transfer is done the Session is free again, and the next round on the same pack may be started and
+joined by whichever thread holds the Session then.
+
 ## Persistent connections
 
 Every `Session` owns a libcurl multi handle with its own connection cache, plus a share handle for
@@ -426,6 +432,18 @@ in the pack, and `Thread#raise`, `Timeout.timeout` and `Async::Task#stop` interr
 interrupt a single request. The bodies of buffered transfers are received into memory, each bounded by its
 `download_byte_limit`.
 
+One fiber drives a pack. `join`, `join_all` and `each` all drive it, and Patron enforces that a single one of
+them is doing so at a time: a second thread raises `Patron::Error` ("The pack belongs to another thread"), and
+a second fiber of the same thread - a sibling task in a reactor, typically, starting while the first is parked
+waiting for the network - raises `Patron::Error` ("already being driven by another fiber of this thread")
+rather than quietly advancing the same transfers and racing over which of them sees one complete. The driving
+fiber may re-enter, so joining a transfer from inside an `each` block is allowed.
+
+Gems that wrap `Session#request` do not see pack requests. A verb call on a pack goes through `Multi#add`
+and straight onto libcurl's multi handle, so sniffer, newrelic_patron and webmock instrument, record and
+stub plain requests only - a pack is invisible to them, including to webmock's stubs and its
+`disable_net_connect!`. A request that has to be visible to them has to stay a plain one, outside a pack.
+
 ### Streams in a pack
 
 The streaming verbs are on the pack too, with the same block as on a Session. The block receives the same
@@ -454,7 +472,9 @@ An exception the block itself raises fails the transfer. A `Patron::Error` stays
 re-raised by its `join`; anything else also comes out of the `join`, `join_all` or `each` that was driving the
 pack at the time. This is deliberate: the block runs on the joining thread, and `Timeout.timeout` or
 `Thread#raise` aimed at the join can land while a block runs, which must not be mistaken for a request
-failure. The other transfers are unaffected, and joining again carries on with them.
+failure. The other transfers are unaffected, and joining again carries on with them. Which join it comes out
+of is whichever one happened to be driving, so the `rescue` belongs around the driving call - the `join_all`,
+the `each`, or the `join` you expect to be waiting - and not around the verb call that made the transfer.
 
 The fibers the blocks run in are plain, blocking fibers: IO the block does on its own blocks the thread, also
 inside Async, rather than yielding to the scheduler. Joining a transfer from inside a block raises
@@ -484,6 +504,142 @@ end
 Each fiber needs its own `Session`, just like each thread does. `Async::Task#stop` and
 `Task#with_timeout` interrupt a request in flight the same way `Thread#kill` and `Timeout` do, and
 `Session#interrupt` and `SSEClient#close` from another fiber reach the waiting one at once.
+
+A pack works inside a reactor as well, and is the way to get several requests onto one HTTP/2 connection
+from a single task - see [Concurrent HTTP/2 inside an Async reactor](#concurrent-http2-inside-an-async-reactor).
+
+## Concurrent HTTP/2 inside an Async reactor
+
+A reactor offers two different kinds of HTTP concurrency, and they are worth telling apart. Several tasks,
+each with its own `Session`, give you several *connections* - that is the shape of the example above, and
+towards an HTTP/2 server it opens one connection per task for no particular reason. One task with a pack
+gives you several *streams*: the requests of a pack share the Session's connection cache, and an HTTP/2
+server multiplexes them onto a single connection, which is what the protocol was built for. The two compose:
+tasks for the connections you actually want, a pack inside each for the requests that can share one.
+
+The pack is the half that needs the reactor's cooperation, and it has it. Every wait inside a pack goes
+through the Fiber scheduler, so `join` and `join_all` suspend the task and not the thread, and the rest of
+the reactor keeps running meanwhile:
+
+```ruby
+require "async"
+
+Async do |task|
+  session = Patron::Session.new(base_url: "https://api.provider.com", timeout: 10)
+  session.warm_up("/health")                   # one connection, handshake already paid for
+
+  pack    = session.multi
+  account = pack.get("/accounts/#{id}")        # three streams on that one connection
+  orders  = pack.get("/accounts/#{id}/orders")
+  limits  = pack.get("/accounts/#{id}/limits")
+  pack.join_all                                # suspends this task, not the reactor
+
+  account.response.connection.http_version     # => "HTTP/2"
+  account.response.connection.new_connections  # => 0 for all three: nothing new was opened
+end
+```
+
+`new_connections` is how you check that you are getting what you think you are, and it is worth checking once
+per provider rather than assuming. Against an HTTP/2 server every transfer of a warmed-up pack reports `0`.
+Against an HTTP/1.1 server the same pack has to open a connection per request in flight instead: three
+concurrent requests on a warmed-up Session report `0`, `1`, `0` there, libcurl opening a second connection and
+then reusing it. That is still parallel and still worth having, but it is connections rather than
+multiplexing, and `multi(max_connections:)` is how you keep it inside what the server tolerates.
+
+Scaling it up means tasks around that shape, with a pool so each task gets a warm Session of its own. The
+checkout yields to the reactor like everything else, since `Patron::Pool` is a `Thread::Queue` underneath:
+
+```ruby
+SESSIONS = Patron::Pool.new(size: 4) do
+  Patron::Session.new(base_url: "https://api.provider.com", timeout: 10,
+                      max_connection_age: 3600, tcp_keepalive: 30)
+end.warm_up("/health")
+
+Async do |task|
+  dashboards = account_ids.map do |id|
+    task.async do
+      SESSIONS.with do |session|               # yields while waiting for a free member
+        pack  = session.multi
+        parts = { account: pack.get("/accounts/#{id}"),
+                  orders:  pack.get("/accounts/#{id}/orders"),
+                  limits:  pack.get("/accounts/#{id}/limits") }
+        pack.join_all
+        parts.transform_values { |transfer| transfer.response.body }
+      end
+    end
+  end.map(&:wait)
+end
+```
+
+Four tasks of three requests each is twelve requests over four connections, and it costs about what the
+slowest one of them costs. Nothing blocks the reactor on the way: a task ticking every 20 milliseconds
+alongside the above keeps ticking throughout.
+
+Cancellation behaves like the rest of the reactor. `task.with_timeout` around a join raises
+`Async::TimeoutError` out of it, and `Multi#interrupt` from another task aborts every transfer and raises
+`Patron::Aborted` out of the join at once, rather than at the next timeout:
+
+```ruby
+Async do |task|
+  pack = session.multi
+  pack.get("/slow")
+  begin
+    task.with_timeout(2) { pack.join_all }
+  rescue Async::TimeoutError
+    pack.close                                 # whatever is still in flight is aborted
+  end
+  session.get("/fallback")                     # the Session is free again
+end
+```
+
+`close` is what frees the Session after an interrupted join, so it belongs in an `ensure` - or use the block
+form, `session.multi { |pack| ... }`, which joins and closes for you.
+
+Two rules carry into the reactor unchanged, and the reactor is where they are easiest to trip over. One
+`Session` per task, as one per thread: a task that reaches for a Session another task has a pack open on gets
+`Patron::Error` ("already performing a request in another thread or fiber"). And one driver per pack: a second
+task that calls `join`, `join_all` or `each` on a pack whose driver is parked waiting for the network gets
+`Patron::Error` ("already being driven by another fiber of this thread"). Fan out over packs, one per task -
+not over the transfers of one pack.
+
+### Streams in a pack, in a reactor
+
+The streaming verbs work inside a reactor too, and the interleaving a pack gives their blocks is real. The
+fibers Patron runs those blocks in are deliberately *blocking* fibers, though, and in a reactor that
+distinction has teeth: anything a stream block waits for on its own account does not reach the scheduler, so
+it blocks the reactor thread and every other task with it. A `sleep 0.1` per chunk inside a stream block takes
+a reactor task that was ticking twenty times during the transfer down to one tick.
+
+So keep the block to moving bytes, and put the work that waits on a task of its own with a queue in between:
+
+```ruby
+Async do |task|
+  chunks = Async::Queue.new                    # unbounded: enqueue never waits
+  writer = task.async do
+    while (chunk = chunks.dequeue)
+      slow_consumer.write(chunk)               # IO on a reactor task: suspends properly
+    end
+  end
+
+  pack = session.multi
+  pack.get_stream("/accounts/1/events") { |stream| stream.each { |chunk| chunks.enqueue(chunk) } }
+  pack.join_all
+  chunks.enqueue(nil)
+  writer.wait
+end
+```
+
+`enqueue` on an unbounded `Async::Queue` is safe from inside the block because it hands the chunk over without
+waiting for anything. A reactor primitive that *does* wait is not: an `Async::LimitedQueue` whose consumer has
+fallen behind takes the whole reactor down with `No live threads left. Deadlock?`, because the blocking fiber
+cannot yield to the scheduler to let that consumer catch up. The same goes for `Async::Semaphore`,
+`Async::Condition` and a `sleep` you meant as a reactor sleep.
+
+What the queue costs you is the back-pressure a stream block has by default: a block that does not read holds
+its transfer back, and a queue in front of it stops doing that. If you need the back-pressure more than you
+need the reactor - a consumer that can fall behind indefinitely, a body too large to buffer the difference -
+then consume inside the block and give that stream a thread of its own rather than a task, with its own
+Session from the pool.
 
 ## Ractors
 
