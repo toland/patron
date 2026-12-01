@@ -298,6 +298,25 @@ describe Patron::Session, :session do
     expect(@session.get("/test").status).to eq(200)
   end
 
+  it "verifies against CA certificates given in memory as cacert_blob" do
+    @session.insecure = nil
+    @session.cacert_blob = File.read(File.join(__dir__, 'support', 'certs', 'cacert.pem'))
+    expect(@session.get("/test").status).to eq(200)
+
+    other_ca = File.read(File.join(__dir__, 'support', 'certs', 'client_ca.pem'))
+    expect { @session.request(:get, "/test", {}, cacert_blob: other_ca) }.to raise_error(Patron::Error)
+  end
+
+  it "hands over the certificates the server presents, unverified, without sending a request" do
+    @session.insecure = nil
+    certificates = @session.peer_certificates("/test")
+
+    expect(certificates.map { |pem| OpenSSL::X509::Certificate.new(pem) })
+      .to eq([OpenSSL::X509::Certificate.new(File.read(File.join(__dir__, 'support', 'certs', 'cacert.pem')))])
+    # The Session is free for a request afterwards
+    expect(@session.request(:get, "/test", {}, insecure: true).status).to eq(200)
+  end
+
   it "should allow to specify insecure mode per-request" do
     @session.insecure = false
     expect {

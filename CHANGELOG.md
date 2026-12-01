@@ -5,10 +5,15 @@
   well as its own. It keeps connections alive with a pool of Sessions, so a Faraday connection can be
   shared by threads and fibers; streams `on_data` as the body arrives, with the status and headers in the
   env; behaves like the Net::HTTP adapter about redirects, timeouts, decompression and proxies; and takes
-  client certificates as OpenSSL objects without writing them to disk
+  client certificates as OpenSSL objects without writing them to disk. `ssl.cert_store` is honoured: the
+  server's certificates are verified against the store in Ruby, and the CA it vouched for them with is
+  what libcurl then verifies the connection against
 * `Session#ssl_verify_hostname = false` accepts a server certificate issued for another host name while
   still verifying its CA (libcurl's `CURLOPT_SSL_VERIFYHOST`)
 * `Session#capath`, a directory of CA certificates (`CURLOPT_CAPATH`)
+* `Session#cacert_blob`, the CA certificates themselves rather than a file of them (`CURLOPT_CAINFO_BLOB`)
+* `Session#peer_certificates(url)` returns the certificates a server presents in the TLS handshake,
+  unverified, without sending a request (`CURLOPT_CONNECT_ONLY` with `CURLOPT_CERTINFO`)
 * `Session#ssl_cert_blob` and `#ssl_key_blob` take the client certificate and key themselves instead of
   paths to them (`CURLOPT_SSLCERT_BLOB`, `CURLOPT_SSLKEY_BLOB`)
 * `read_timeout` bounds the wait for the server only. Its clock starts once the connection (and TLS

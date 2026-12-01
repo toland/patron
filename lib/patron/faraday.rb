@@ -58,12 +58,23 @@ module Faraday
     # A timeout while connecting raises TimeoutError, as with most adapters other than Net::HTTP's.
     # Cookies, when the block turns them on, are kept per Session, and so per pooled connection.
     #
-    # Not supported: `ssl.cert_store` (libcurl can not take an OpenSSL::X509::Store, so it raises
-    # ArgumentError: use `ca_file` or `ca_path`), `ssl.max_version`, `ssl.ciphers`, `ssl.hostname`, `ssl.verify_depth`,
+    # `ssl.cert_store` is honoured, although libcurl can not take an OpenSSL::X509::Store and the store
+    # can not be asked which certificates it holds. Before the first request to a host the adapter
+    # connects and shakes hands with it, without verifying and without sending anything, and verifies
+    # the certificates the server presented against the store in Ruby. The certificates the store
+    # vouched for them with (its CA, and any intermediates it supplied) then go to libcurl as the only
+    # CAs to trust, and libcurl verifies every connection of the request against them as usual,
+    # including the host name. They are remembered per store and host, so later requests skip the
+    # extra handshake, and one that fails verification is tried once more after asking the store
+    # again. With `ca_file` or `ca_path` given as well those are used and the store is not.
+    #
+    # Not supported: `ssl.max_version`, `ssl.ciphers`, `ssl.hostname`, `ssl.verify_depth`,
     # `request.write_timeout`, `request.bind` and parallel requests.
     class Patron < Faraday::Adapter
       DEFAULT_OPEN_TIMEOUT = 60
       DEFAULT_READ_TIMEOUT = 60
+
+      CURLE_PEER_FAILED_VERIFICATION = 60
 
       # The libcurl codes of a failed TLS handshake or certificate check
       SSL_CURL_CODES = [
@@ -111,6 +122,9 @@ module Faraday
         @max_idle_sessions = @connection_options.fetch(:max_idle_sessions, DEFAULT_MAX_IDLE_SESSIONS)
         @idle_sessions = []
         @sessions_lock = Mutex.new
+        # OpenSSL::X509::Store => {"host:port" => the PEM CAs it verified that server with}
+        @store_cas = ObjectSpace::WeakKeyMap.new
+        @store_cas_lock = Mutex.new
       end
 
       def call(env)
@@ -163,14 +177,10 @@ module Faraday
       def perform(session, env)
         headers = request_headers(session, env)
         options = request_options(session, env, headers)
-        decoding = decoding?(session, env, options, headers)
-        if env.stream_response?
-          perform_streaming(session, env, headers, options, decoding)
+        if (store = cert_store(env))
+          transfer_verified_by_store(session, env, headers, options, store)
         else
-          response = session.request(env.method, env.url.to_s, headers, **options)
-          head = response_headers(response, decoding)
-          head["Content-Length"] = response.body.bytesize.to_s if decoded?(response, decoding) && head.delete("Content-Length")
-          save_response(env, response.status, encoded_body(response.body, head), head, reason_phrase(response.status_line))
+          transfer(session, env, headers, options)
         end
       rescue ::Patron::TimeoutError => e
         raise Faraday::TimeoutError, e
@@ -180,6 +190,70 @@ module Faraday
         raise Faraday::SSLError, e if ssl_error?(e)
 
         raise Faraday::ConnectionFailed, e
+      end
+
+      def transfer(session, env, headers, options)
+        decoding = decoding?(session, env, options, headers)
+        if env.stream_response?
+          perform_streaming(session, env, headers, options, decoding)
+        else
+          response = session.request(env.method, env.url.to_s, headers, **options)
+          head = response_headers(response, decoding)
+          head["Content-Length"] = response.body.bytesize.to_s if decoded?(response, decoding) && head.delete("Content-Length")
+          save_response(env, response.status, encoded_body(response.body, head), head, reason_phrase(response.status_line))
+        end
+      end
+
+      # The store to verify the server with, when Faraday gives one and nothing that libcurl can take instead
+      def cert_store(env)
+        ssl = env.ssl
+        return unless env.url.scheme == "https" && ssl&.cert_store
+        return if ssl.verify == false || verify_none?(ssl.verify_mode) || ssl.ca_file || ssl.ca_path
+
+        ssl.cert_store
+      end
+
+      # The CAs remembered for this server may not be the ones its certificate comes from any more, so a
+      # failed verification asks the store again. It fails in the handshake, before anything is sent,
+      # which is what makes trying again safe
+      def transfer_verified_by_store(session, env, headers, options, store)
+        server = "#{env.url.host}:#{env.url.port}"
+        cas = @store_cas_lock.synchronize { @store_cas[store]&.[](server) }
+        remembered = !cas.nil?
+        cas ||= cas_from_store(session, env, options, store, server)
+        begin
+          transfer(session, env, headers, options.merge(insecure: false, cacert_blob: cas))
+        rescue ::Patron::Error => e
+          raise unless remembered && e.curl_code == CURLE_PEER_FAILED_VERIFICATION
+
+          cas = cas_from_store(session, env, options, store, server)
+          transfer(session, env, headers, options.merge(insecure: false, cacert_blob: cas))
+        end
+      end
+
+      # Verifies the certificates the server presents against the store, and returns the ones from the
+      # store that the verification ended in, as PEM: the trust anchor, and intermediates the server did
+      # not send itself. libcurl gets those as its CAs, so it trusts nothing the store does not
+      def cas_from_store(session, env, options, store, server)
+        presented = session.peer_certificates(env.url.to_s, **options).map { |pem| OpenSSL::X509::Certificate.new(pem) }
+        if presented.empty?
+          raise Faraday::SSLError, "libcurl did not report the certificates of #{server} " \
+                                   "(#{::Patron.libcurl_version}), so ssl.cert_store can not verify them"
+        end
+
+        context = OpenSSL::X509::StoreContext.new(store, presented.first, presented.drop(1))
+        unless context.verify
+          raise Faraday::SSLError, "SSL certificate of #{server} failed verification against ssl.cert_store: " \
+                                   "#{context.error_string} (#{context.error})"
+        end
+
+        sent = presented.map(&:to_der)
+        chain = context.chain
+        cas = chain.each_with_index.filter_map do |cert, i|
+          cert.to_pem if i == chain.size - 1 || !sent.include?(cert.to_der)
+        end.join
+        @store_cas_lock.synchronize { (@store_cas[store] ||= {})[server] = cas }
+        cas
       end
 
       # The head is given to the env before the body arrives, so that an on_data callback can look at
@@ -257,12 +331,6 @@ module Faraday
           options[:ssl_verify_hostname] = false if ssl.verify_hostname == false
           options[:cacert] = ssl.ca_file.to_s if ssl.ca_file
           options[:capath] = ssl.ca_path.to_s if ssl.ca_path
-          # Verifying against the default bundle instead would trust every public CA where the store may
-          # have been meant to trust one private CA only
-          if ssl.cert_store && !ssl.ca_file && !ssl.ca_path
-            raise ArgumentError, "Faraday::Adapter::Patron can not use ssl.cert_store: libcurl verifies " \
-                                 "certificates against a CA file or directory, so give ssl.ca_file or ssl.ca_path"
-          end
         end
 
         client_cert(ssl.client_cert, options)

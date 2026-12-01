@@ -87,7 +87,7 @@ static VALUE hHTTPVersions;
   X(ssl_key) X(ssl_key_password) X(cacert) X(buffer_size) X(download_byte_limit) \
   X(progress_callback) X(automatic_content_encoding) X(force_ipv4) \
   X(upload_data) X(file_name) X(multipart) X(read_timeout) X(ssl_verify_hostname) \
-  X(capath) X(ssl_cert_blob) X(ssl_key_blob)
+  X(capath) X(ssl_cert_blob) X(ssl_key_blob) X(cacert_blob)
 
 #define DECLARE_ID(name) static ID id_##name;
 REQUEST_ATTRIBUTES(DECLARE_ID)
@@ -136,6 +136,7 @@ struct patron_session {
   int done;                           /* CURLMSG_DONE was seen, `result` holds its code */
   int read_timed_out;
   int connected;                      /* the connection (and TLS) is up, read_timeout runs from here */
+  int connect_only;                   /* only connect and shake hands, for the server's certificates */
   CURLcode result;
   long head_length;                   /* header_buf bytes up to head-complete; trailers follow */
   size_t redeliver_skip;              /* bytes at the start of the next delivery already handed out */
@@ -1214,6 +1215,9 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
   value = request_attr(request, id_capath);
   if (RTEST(value)) set_string_option(s, CURLOPT_CAPATH, value, 1);
 
+  value = request_attr(request, id_cacert_blob);
+  if (RTEST(value)) set_blob_option(s, CURLOPT_CAINFO_BLOB, value);
+
   value = request_attr(request, id_buffer_size);
   if (RTEST(value)) setopt_or_raise(easy, CURLOPT_BUFFERSIZE, NUM2LONG(value));
 
@@ -1512,6 +1516,14 @@ static void begin_transfer(struct patron_session *s, VALUE request, int streamin
   /* A proxy's "200 Connection established" would otherwise trip the early head trigger;
    * HeaderParser keeps only the last response anyway */
   if (streaming) setopt_or_raise(s->easy, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
+  /* The certificates are collected unverified, for the caller to verify: nothing is sent
+   * over the connection, and libcurl never hands it to another transfer */
+  if (s->connect_only) {
+    setopt_or_raise(s->easy, CURLOPT_CONNECT_ONLY, 1L);
+    setopt_or_raise(s->easy, CURLOPT_CERTINFO, 1L);
+    setopt_or_raise(s->easy, CURLOPT_SSL_VERIFYPEER, 0L);
+    setopt_or_raise(s->easy, CURLOPT_SSL_VERIFYHOST, 0L);
+  }
 
   s->last_activity = monotonic_now();
   mc = curl_multi_add_handle(s->multi, s->easy);
@@ -1580,6 +1592,7 @@ static VALUE cleanup(VALUE self) {
   s->streaming = 0;
   s->paused = 0;
   s->read_timeout = 0.0;
+  s->connect_only = 0;
   s->busy = 0;
   return Qnil;
 }
@@ -1611,6 +1624,55 @@ static VALUE session_handle_request(VALUE self, VALUE request) {
   ensure_handles_for_this_process(s);
   claim(s);
   return rb_ensure(perform, (VALUE)&args, cleanup, self);
+}
+
+/* The certificates the server presented, as PEM Strings, the server's own first. libcurl
+ * reports each one as a list of "Name:value" fields, of which "Cert:" holds the PEM. */
+static VALUE certificates_from_certinfo(struct patron_session *s) {
+  struct curl_certinfo *certinfo = NULL;
+  VALUE certificates = rb_ary_new();
+  int i;
+
+  if (curl_easy_getinfo(s->easy, CURLINFO_CERTINFO, &certinfo) != CURLE_OK || !certinfo) return certificates;
+
+  for (i = 0; i < certinfo->num_of_certs; i++) {
+    struct curl_slist *field;
+    for (field = certinfo->certinfo[i]; field; field = field->next) {
+      if (strncmp(field->data, "Cert:", 5) == 0) {
+        rb_ary_push(certificates, rb_usascii_str_new_cstr(field->data + 5));
+        break;
+      }
+    }
+  }
+  return certificates;
+}
+
+static VALUE perform_handshake(VALUE ptr) {
+  struct perform_args *args = (struct perform_args *)ptr;
+  struct patron_session *s = args->s;
+
+  s->connect_only = 1;
+  begin_transfer(s, args->request, 0);
+  drive_transfer(s, UNTIL_DONE, 0);
+  raise_if_failed(s, 1);
+  return certificates_from_certinfo(s);
+}
+
+/*
+ * Connects to the server +request+ names, goes through the TLS handshake and returns the
+ * certificates the server presented, without verifying them and without sending a request.
+ *
+ * @param request [Patron::Request]
+ * @return [Array<String>] PEM certificates, the server's own first
+ */
+static VALUE session_handle_peer_certificates(VALUE self, VALUE request) {
+  struct patron_session *s = get_session(self);
+  struct perform_args args = { s, request };
+
+  raise_if_busy(s);
+  ensure_handles_for_this_process(s);
+  claim(s);
+  return rb_ensure(perform_handshake, (VALUE)&args, cleanup, self);
 }
 
 /*----------------------------------------------------------------------------*/
@@ -1968,6 +2030,7 @@ void Init_session_ext(void) {
 
   rb_define_private_method(cSession, "handle_request", session_handle_request, 1);
   rb_define_private_method(cSession, "transfer_start", session_transfer_start, 1);
+  rb_define_private_method(cSession, "handle_peer_certificates", session_handle_peer_certificates, 1);
   rb_define_private_method(cSession, "transfer_read", session_transfer_read, -1);
   rb_define_private_method(cSession, "transfer_finish", session_transfer_finish, 0);
   rb_define_private_method(cSession, "set_cookie_file", session_set_cookie_file, 1);

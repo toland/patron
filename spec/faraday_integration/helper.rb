@@ -32,8 +32,6 @@ Dir[File.join(faraday_support, 'integration', '*.rb')].sort.each { |path| requir
 
 # What the adapter can not do, by full example description, with the reason
 UNSUPPORTED = {
-  'Faraday::SSLOptions custom CA accepts the certificate when the CA is given as cert_store' =>
-    'libcurl can not take an OpenSSL::X509::Store, only a CA file or directory',
   # It asks httpbin for ten chunks of 100 bytes and expects on_data to be called with exactly those.
   # When several of them have arrived by the time the adapter reads, libcurl hands them over at once,
   # and so does the adapter: on_data gets what there is, not the server's chunk boundaries

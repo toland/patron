@@ -453,11 +453,76 @@ describe Faraday::Adapter::Patron do
       end
     end
 
-    it "refuses cert_store rather than trusting the default CA bundle instead" do
-      conn = connection(https_url, ssl: { cert_store: OpenSSL::X509::Store.new })
+    describe "cert_store" do
+      let(:ca) { OpenSSL::X509::Certificate.new(File.read(ca_file)) }
+      let(:store) { OpenSSL::X509::Store.new.tap { |store| store.add_cert(ca) } }
 
-      expect { conn.get('/test') }.to raise_error(ArgumentError, /cert_store/)
-      expect(connection(https_url, ssl: { cert_store: OpenSSL::X509::Store.new, ca_file: ca_file }).get('/test').status).to eq(200)
+      it "verifies the certificate against a store the CA was added to" do
+        expect(connection(https_url, ssl: { cert_store: store }).get('/test').status).to eq(200)
+      end
+
+      it "verifies the certificate against a store that read the CA from a file or a directory" do
+        file_store = OpenSSL::X509::Store.new.tap { |store| store.add_file(ca_file) }
+        expect(connection(https_url, ssl: { cert_store: file_store }).get('/test').status).to eq(200)
+
+        Dir.mktmpdir do |dir|
+          File.write(File.join(dir, format('%08x.0', ca.subject.hash)), ca.to_pem)
+          path_store = OpenSSL::X509::Store.new.tap { |store| store.add_path(dir) }
+          expect(connection(https_url, ssl: { cert_store: path_store }).get('/test').status).to eq(200)
+        end
+      end
+
+      it "rejects a certificate the store does not vouch for, without sending the request" do
+        expect_any_instance_of(::Patron::Session).not_to receive(:request)
+        conn = connection(https_url, ssl: { cert_store: OpenSSL::X509::Store.new })
+
+        expect { conn.get('/test') }.to raise_error(Faraday::SSLError, /cert_store/)
+      end
+
+      it "does not trust what libcurl trusts by default instead" do
+        default_store = OpenSSL::X509::Store.new.tap(&:set_default_paths)
+
+        expect { connection(https_url, ssl: { cert_store: default_store }).get('/test') }.to raise_error(Faraday::SSLError)
+      end
+
+      it "checks the host name unless verify_hostname is false" do
+        url = "https://127.0.0.1:#{HTTPS_PORT}"
+
+        expect { connection(url, ssl: { cert_store: store }).get('/test') }.to raise_error(Faraday::SSLError, /127\.0\.0\.1/)
+        expect(connection(url, ssl: { cert_store: store, verify_hostname: false }).get('/test').status).to eq(200)
+      end
+
+      it "asks the store once per host, and again when the CA it gave no longer verifies the server" do
+        conn = connection(https_url, ssl: { cert_store: store })
+        expect_any_instance_of(::Patron::Session).to receive(:peer_certificates).twice.and_call_original
+
+        2.times { expect(conn.get('/test').status).to eq(200) }
+        # As if the server had moved to a certificate from another CA in the store
+        conn.builder.app.instance_variable_get(:@store_cas)[store]["localhost:#{HTTPS_PORT}"] = File.read(File.join(certs, 'client_ca.pem'))
+        expect(conn.get('/test').status).to eq(200)
+      end
+
+      it "presents the client certificate in the handshake that fetches the server's certificates" do
+        cert = OpenSSL::X509::Certificate.new(File.read(File.join(certs, 'client_cert.pem')))
+        key = OpenSSL::PKey.read(File.read(File.join(certs, 'client_key.pem')), 'patron')
+        conn = connection(mtls_url, ssl: { cert_store: store, client_cert: cert, client_key: key })
+
+        expect(conn.get('/peercert').body).to include('CN=patron-test-client')
+      end
+
+      it "tunnels the handshake through the proxy Faraday gives" do
+        with_connect_proxy do |proxy|
+          conn = connection(https_url, proxy: "http://#{proxy}", ssl: { cert_store: store })
+
+          expect(conn.get('/test').status).to eq(200)
+        end
+      end
+
+      it "uses ca_file instead when it is given as well" do
+        conn = connection(https_url, ssl: { cert_store: OpenSSL::X509::Store.new, ca_file: ca_file })
+
+        expect(conn.get('/test').status).to eq(200)
+      end
     end
   end
 

@@ -146,8 +146,12 @@ sess.ssl_key_blob = File.read("/path/to/client_key.pem")
 ```
 
 `capath` points libcurl at a directory of CA certificates (as `openssl rehash` leaves it) in addition
-to `cacert`, and `ssl_verify_hostname = false` accepts a certificate issued for another host name
+to `cacert`, `cacert_blob` takes the CA certificates themselves (PEM) instead of a file, and `ssl_verify_hostname = false` accepts a certificate issued for another host name
 while still checking who signed it.
+
+`Session#peer_certificates(url)` connects and goes through the TLS handshake without sending a
+request, and returns the certificates the server presented, as PEM - unverified, for you to verify
+with whatever libcurl can't use, such as an `OpenSSL::X509::Store`.
 
 ## Streaming responses
 
@@ -336,9 +340,17 @@ end
 
 Options Faraday sets on the connection or the request take precedence over the block. Up to 8
 idle Sessions are kept (`f.adapter :patron, max_idle_sessions: 32` for more), and cookies, if you
-turn them on in the block, are kept per Session. What the adapter can't do: `ssl.cert_store`
-(libcurl verifies against a CA file or directory, so it raises - use `ca_file` or `ca_path`),
-`ssl.max_version`, `ssl.ciphers`, `write_timeout`, `bind` and parallel requests. A
+turn them on in the block, are kept per Session.
+
+`ssl.cert_store` works, although libcurl can't take an `OpenSSL::X509::Store` and the store can't be
+asked what it holds: the first request to a host costs an extra handshake, in which the adapter fetches
+the server's certificates without sending anything and verifies them against the store in Ruby. The CA
+the store vouched for them with then goes to libcurl as the only one it trusts, and libcurl verifies
+the request's connection against it as usual, host name included. This works for stores filled with
+`add_cert`, `add_file`, `add_path` and `set_default_paths` alike. If `ca_file` or `ca_path` is given
+too, those are used instead.
+
+What the adapter can't do: `ssl.max_version`, `ssl.ciphers`, `write_timeout`, `bind` and parallel requests. A
 Content-Encoding libcurl doesn't know fails the request, where Net::HTTP would hand over the
 encoded body; turn `automatic_content_encoding` off in the block for servers that send those.
 

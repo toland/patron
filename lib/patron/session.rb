@@ -82,6 +82,11 @@ module Patron
     # @return [String] path to the CA file used for certificate verification, or `nil` if CURL default is used
     attr_accessor :cacert
 
+    # @return [String, nil] CA certificates in PEM, one after the other, used for certificate verification
+    #   instead of a file named by #cacert. libcurl copies them, so nothing has to be written to disk.
+    #   Needs libcurl with a TLS backend that supports it, such as OpenSSL
+    attr_accessor :cacert_blob
+
     # @return [String, nil] path to a directory of CA certificates (named by their hashes, as `c_rehash`
     #   or `openssl rehash` leave them) used for certificate verification, alongside #cacert
     attr_accessor :capath
@@ -471,6 +476,21 @@ module Patron
       handle_request(build_request(action, url, headers, **options))
     end
 
+    # Connects to the server `url` names and goes through the TLS handshake, then returns the certificates
+    # the server presented, without sending a request. They are NOT verified - not against a CA, not for
+    # the host name - since what they are for is to be verified by the caller, with something libcurl can
+    # not do the verifying with, such as an OpenSSL::X509::Store. The connection is closed afterwards.
+    # libcurl reports the certificates with most TLS backends, OpenSSL among them; with one that does not
+    # the Array is empty.
+    #
+    # @param url[String] an https URL, or one relative to #base_url
+    # @param options[Hash] Request attributes that bear on connecting, such as `:proxy`, `:connect_timeout`
+    #   or a client certificate. `:data`, `:file`, `:multipart` and `:query` are disregarded
+    # @return [Array<String>] the certificates in PEM, the server's own first, then whatever intermediates it sent
+    def peer_certificates(url, **options)
+      handle_peer_certificates(build_request(:get, url, {}, **options.except(:data, :file, :multipart, :query)))
+    end
+
     # Returns the class that will be used to build a Response
     # from a Curl call.
     #
@@ -518,6 +538,7 @@ module Patron
       force_ipv4 max_redirects username password proxy proxy_type auth_type insecure ssl_version http_version
       cacert ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
       download_byte_limit progress_callback read_timeout capath ssl_verify_hostname ssl_cert_blob ssl_key_blob
+      cacert_blob
     ].freeze
     private_constant :REQUEST_ATTRIBUTES_FROM_SESSION
 
