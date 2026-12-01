@@ -11,8 +11,10 @@
 * `Session#capath`, a directory of CA certificates (`CURLOPT_CAPATH`)
 * `Session#ssl_cert_blob` and `#ssl_key_blob` take the client certificate and key themselves instead of
   paths to them (`CURLOPT_SSLCERT_BLOB`, `CURLOPT_SSLKEY_BLOB`)
-* `read_timeout` no longer runs out while the request body is still being sent: a slow upload counts as
-  activity, where it used to raise `Patron::TimeoutError` once it took longer than the timeout
+* `read_timeout` bounds the wait for the server only. Its clock starts once the connection (and TLS
+  handshake) is up, so connecting is bounded by `connect_timeout` alone, and a request body being sent
+  counts as activity: a slow upload used to raise `Patron::TimeoutError` once it outlasted the timeout
+* `Request#inspect` and `Session#inspect` redact the password, the key password and the client key
 * `Response#headers`, and the headers and trailers of `ResponseStream` and `TransferStats`, are a
   `Patron::Headers` - a Hash whose lookups ignore the case of the header name, since HTTP/2, HTTP/3 and
   Puma 8 send header names lowercase where most other servers capitalize them. The keys stay as they were

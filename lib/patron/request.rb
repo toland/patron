@@ -147,6 +147,18 @@ module Patron
     # @return [Hash{Symbol => Object}] every attribute by name
     def to_h = ATTRIBUTES.to_h { |name| [name, public_send(name)] }
 
+    # Secrets are left out, so that a Request in a log or an exception message does not give them away
+    SECRET_ATTRIBUTES = %i[password ssl_key_password ssl_key_blob].freeze
+
+    # @return [String] the attributes that are set, with the secrets among them redacted
+    def inspect
+      shown = to_h.filter_map do |name, value|
+        next if value.nil?
+        "#{name}=#{SECRET_ATTRIBUTES.include?(name) ? '[REDACTED]' : value.inspect}"
+      end
+      "#<#{self.class} #{shown.join(' ')}>"
+    end
+
     # @return [Boolean] whether the other request is configured identically
     def eql?(other)
       other.is_a?(Request) && to_h == other.to_h

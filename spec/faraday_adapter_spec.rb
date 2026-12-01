@@ -2,6 +2,7 @@
 
 require 'patron/faraday'
 require 'openssl'
+require 'socket'
 require 'stringio'
 require 'tempfile'
 require 'async'
@@ -20,6 +21,21 @@ describe Faraday::Adapter::Patron do
   end
 
   def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+  # A one-shot HTTP server writing `response` verbatim, for what Puma will not send
+  def with_raw_response(response)
+    server = TCPServer.new('127.0.0.1', 0)
+    thread = Thread.new do
+      conn = server.accept
+      nil while (line = conn.gets) && line != "\r\n"
+      conn.write(response)
+      conn.close
+    end
+    yield "http://127.0.0.1:#{server.addr[1]}"
+  ensure
+    thread&.join(5)
+    server&.close
+  end
 
   it "is registered as :patron" do
     expect(Faraday::Adapter.lookup_middleware(:patron)).to eq(described_class)
@@ -62,6 +78,27 @@ describe Faraday::Adapter::Patron do
         response = conn.run_request(verb, '/test', 'raw', nil)
         expect(readback(response.body).header).not_to have_key('content-type')
       end
+    end
+
+    it "sends one User-Agent whatever its casing, and none when the request removes it" do
+      conn = connection(http_url, headers: { 'user-agent' => 'MyApp' })
+      expect(readback(conn.get('/test').body).header['user-agent']).to eq(['MyApp'])
+
+      conn = connection
+      response = conn.get('/test') { |req| req.headers.delete('User-Agent') }
+      expect(readback(response.body).header['user-agent']).to be_nil
+    end
+
+    it "lets a request header replace a configuration block header that differs in case" do
+      conn = connection(http_url, headers: { 'x-thing' => 'faraday' }) { |session| session.headers['X-Thing'] = 'block' }
+
+      expect(readback(conn.get('/test').body).header['x-thing']).to eq(['faraday'])
+    end
+
+    it "keeps a Content-Type the configuration block sets for bodies without one" do
+      conn = connection { |session| session.headers['Content-Type'] = 'application/json' }
+
+      expect(readback(conn.post('/test', '{}').body).header['content-type']).to eq(['application/json'])
     end
 
     it "sends a form-encoded body through the url_encoded middleware" do
@@ -128,6 +165,35 @@ describe Faraday::Adapter::Patron do
       expect(response.headers).to be_a(Faraday::Utils::Headers)
       expect(response.headers['content-type']).to eq('application/json')
       expect(response.headers['CONTENT-TYPE']).to eq('application/json')
+    end
+
+    it "keeps Content-Length on a response that was not compressed, and on a HEAD" do
+      expect(conn.get('/').headers['Content-Length']).to eq('7')
+      expect(conn.head('/').headers['Content-Length']).to eq('7')
+    end
+
+    it "leaves the headers of a 304 alone, since there is no body that was decompressed" do
+      with_raw_response("HTTP/1.1 304 Not Modified\r\nContent-Encoding: gzip\r\nContent-Length: 1234\r\nETag: x\r\n\r\n") do |url|
+        headers = connection(url).get('/').headers
+
+        expect(headers['Content-Encoding']).to eq('gzip')
+        expect(headers['Content-Length']).to eq('1234')
+      end
+    end
+
+    it "tags the body with the charset of its Content-Type" do
+      with_raw_response("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\n\xC3\xA9".b) do |url|
+        body = connection(url).get('/').body
+
+        expect(body.encoding).to eq(Encoding::UTF_8)
+        expect(body).to eq('é')
+      end
+    end
+
+    it "leaves a body binary when its charset is unknown" do
+      with_raw_response("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=klingon\r\nContent-Length: 2\r\n\r\nhi") do |url|
+        expect(connection(url).get('/').body.encoding).to eq(Encoding::BINARY)
+      end
     end
 
     it "joins a header received more than once" do
@@ -245,6 +311,22 @@ describe Faraday::Adapter::Patron do
 
       expect(response.status).to eq(200)
       expect(response.body.bytesize).to eq(6 * 1024)
+    end
+
+    it "does not count connecting against the read timeout", :timing do
+      # Accepts the connection and never answers the TLS handshake
+      server = TCPServer.new('127.0.0.1', 0)
+      held = []
+      acceptor = Thread.new { loop { held << server.accept } rescue nil }
+      conn = connection("https://127.0.0.1:#{server.addr[1]}", request: { open_timeout: 1.5, read_timeout: 0.2 })
+
+      started = monotonic
+      expect { conn.get('/') }.to raise_error(Faraday::TimeoutError) { |e| expect(e.message).not_to match(/read timeout/i) }
+      expect(monotonic - started).to be > 1.2
+    ensure
+      server&.close
+      acceptor&.join(1)
+      held&.each(&:close)
     end
 
     it "lets a request override the connection timeout" do
@@ -371,12 +453,11 @@ describe Faraday::Adapter::Patron do
       end
     end
 
-    it "warns once that cert_store is not used" do
+    it "refuses cert_store rather than trusting the default CA bundle instead" do
       conn = connection(https_url, ssl: { cert_store: OpenSSL::X509::Store.new })
 
-      expect do
-        2.times { expect { conn.get('/test') }.to raise_error(Faraday::SSLError) }
-      end.to output(/cert_store/).to_stderr
+      expect { conn.get('/test') }.to raise_error(ArgumentError, /cert_store/)
+      expect(connection(https_url, ssl: { cert_store: OpenSSL::X509::Store.new, ca_file: ca_file }).get('/test').status).to eq(200)
     end
   end
 
@@ -446,6 +527,17 @@ describe Faraday::Adapter::Patron do
 
       expect(statuses).to eq([200] * 4)
       expect(monotonic - started).to be < 3
+    end
+
+    it "keeps no more idle Sessions than max_idle_sessions" do
+      configured = Queue.new
+      conn = Faraday.new(http_url) { |f| f.adapter(:patron, max_idle_sessions: 1) { |session| configured << session } }
+
+      3.times.map { Thread.new { conn.get('/timeout?millis=300') } }.each(&:join)
+      2.times { conn.get('/test') }
+
+      expect(configured.size).to eq(3)
+      expect(conn.builder.app.instance_variable_get(:@idle_sessions).size).to eq(1)
     end
 
     it "is usable after #close" do

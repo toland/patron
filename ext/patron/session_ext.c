@@ -135,6 +135,7 @@ struct patron_session {
   int head_complete;                  /* the final response head is in header_buf */
   int done;                           /* CURLMSG_DONE was seen, `result` holds its code */
   int read_timed_out;
+  int connected;                      /* the connection (and TLS) is up, read_timeout runs from here */
   CURLcode result;
   long head_length;                   /* header_buf bytes up to head-complete; trailers follow */
   size_t redeliver_skip;              /* bytes at the start of the next delivery already handed out */
@@ -370,6 +371,7 @@ static size_t body_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata
   long cur;
 
   mark_head_complete(s);
+  s->connected = 1;
   s->last_activity = monotonic_now();
   if (!s->streaming) return append_to_string(s, s->body_buf, ptr, len);
 
@@ -416,6 +418,7 @@ static size_t header_write_cb(char *ptr, size_t size, size_t nmemb, void *userda
   size_t len = size * nmemb;
   size_t written = append_to_string(s, s->header_buf, ptr, len);
 
+  s->connected = 1;
   s->last_activity = monotonic_now();
   if (!s->head_complete && ((len == 2 && ptr[0] == '\r' && ptr[1] == '\n') || (len == 1 && ptr[0] == '\n'))) {
     long code = 0;
@@ -566,6 +569,16 @@ static int xferinfo_cb(void *userdata, curl_off_t dltotal, curl_off_t dlnow, cur
   struct patron_session *s = userdata;
 
   if (s->interrupt) return 1;
+
+  /* read_timeout bounds the wait for the server, not the connect: connect_timeout does that. The
+   * clock starts once the connection, and the TLS handshake on it, are done */
+  if (!s->connected) {
+    curl_off_t pretransfer = 0;
+    if (curl_easy_getinfo(s->easy, CURLINFO_PRETRANSFER_TIME_T, &pretransfer) == CURLE_OK && pretransfer > 0) {
+      s->connected = 1;
+      s->last_activity = monotonic_now();
+    }
+  }
 
   /* Sending the request body is progress too: a large upload must not run into read_timeout,
    * which bounds the wait for the server. A body sent again after a 307 starts over from 0. */
@@ -1429,7 +1442,7 @@ static void drive_transfer(struct patron_session *s, enum drive_until until, lon
     if (!running) s->done = 1;
     if (s->done || drive_should_stop(s, until, read_from)) break;
 
-    if (s->read_timeout > 0) {
+    if (s->read_timeout > 0 && s->connected) {
       double left = s->last_activity + s->read_timeout - monotonic_now();
       if (left <= 0) {
         s->read_timed_out = 1;
@@ -1488,6 +1501,7 @@ static void begin_transfer(struct patron_session *s, VALUE request, int streamin
   s->done = 0;
   s->result = CURLE_OK;
   s->read_timed_out = 0;
+  s->connected = 0;
   s->last_ulnow = 0;
   s->redeliver_skip = 0;
   s->read_limit = -1;

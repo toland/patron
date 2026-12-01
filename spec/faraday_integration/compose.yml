@@ -28,6 +28,9 @@ services:
         apt-get update -qq && apt-get install -y -qq libcurl4-openssl-dev >/dev/null
         rm -rf /work && cp -a /src /work && rm -rf /work/tmp /work/Gemfile.lock /work/lib/patron/session_ext.*
         cd /work && bundle install --quiet
+        for url in http://httpbin/get; do until curl -sf $$url >/dev/null; do sleep 1; done; done
+        until curl -sf --proxy http://proxy:8080 http://httpbin/get >/dev/null; do sleep 1; done
+        until curl -sf --proxy http://auth-proxy:8080 --proxy-user 'user:p@ss word' http://httpbin/get >/dev/null; do sleep 1; done
         exec bundle exec rake faraday:integration
 volumes:
   bundle:

@@ -51,8 +51,15 @@ module Faraday
     #   `no_proxy` itself, and libcurl would otherwise read them a second time and disregard
     #   `Faraday.ignore_env_proxy`
     #
-    # Not supported: `ssl.cert_store` (libcurl can not take an OpenSSL::X509::Store: use `ca_file`
-    # or `ca_path`), `ssl.max_version`, `ssl.ciphers`, `ssl.hostname`, `ssl.verify_depth`,
+    # * the response body is tagged with the charset its Content-Type names
+    #
+    # A Content-Encoding libcurl does not know fails the request with ConnectionFailed, where Net::HTTP
+    # hands over the encoded body: turn `automatic_content_encoding` off in the block for such servers.
+    # A timeout while connecting raises TimeoutError, as with most adapters other than Net::HTTP's.
+    # Cookies, when the block turns them on, are kept per Session, and so per pooled connection.
+    #
+    # Not supported: `ssl.cert_store` (libcurl can not take an OpenSSL::X509::Store, so it raises
+    # ArgumentError: use `ca_file` or `ca_path`), `ssl.max_version`, `ssl.ciphers`, `ssl.hostname`, `ssl.verify_depth`,
     # `request.write_timeout`, `request.bind` and parallel requests.
     class Patron < Faraday::Adapter
       DEFAULT_OPEN_TIMEOUT = 60
@@ -93,9 +100,15 @@ module Faraday
       }.freeze
 
       STATUS_LINE_RE = /\A\S+\s+\d{3}\s*(.*?)\s*\z/m
+      CHARSET_RE = /;\s*charset\s*=\s*"?([^";\s]+)/i
+
+      # Idle Sessions kept for reuse. Each one holds its own connections, so a burst of concurrent
+      # requests does not leave as many Sessions behind. `f.adapter :patron, max_idle_sessions: 32`
+      DEFAULT_MAX_IDLE_SESSIONS = 8
 
       def initialize(app = nil, opts = {}, &block)
         super
+        @max_idle_sessions = @connection_options.fetch(:max_idle_sessions, DEFAULT_MAX_IDLE_SESSIONS)
         @idle_sessions = []
         @sessions_lock = Mutex.new
       end
@@ -117,7 +130,7 @@ module Faraday
         begin
           yield session
         ensure
-          @sessions_lock.synchronize { @idle_sessions.push(session) }
+          @sessions_lock.synchronize { @idle_sessions.push(session) if @idle_sessions.size < @max_idle_sessions }
         end
       end
 
@@ -133,11 +146,14 @@ module Faraday
           read_timeout: DEFAULT_READ_TIMEOUT,
           automatic_content_encoding: true
         )
+        # Faraday sends a User-Agent of its own, and one a request removes should stay removed
+        session.headers.delete("User-Agent")
         @config_block&.call(session)
         session
       end
 
-      # Lets go of the idle Sessions, and with them of their connections. The adapter can still be used
+      # Lets go of the idle Sessions, and with them of their connections. Sessions in use at the time go
+      # back to the pool when their request is done. The adapter can still be used
       def close
         @sessions_lock.synchronize { @idle_sessions.clear }
       end
@@ -145,7 +161,7 @@ module Faraday
       private
 
       def perform(session, env)
-        headers = env.request_headers.to_hash
+        headers = request_headers(session, env)
         options = request_options(session, env, headers)
         decoding = decoding?(session, env, options, headers)
         if env.stream_response?
@@ -153,8 +169,8 @@ module Faraday
         else
           response = session.request(env.method, env.url.to_s, headers, **options)
           head = response_headers(response, decoding)
-          head["Content-Length"] = response.body.bytesize.to_s if head.delete("Content-Length") && decoded?(response, decoding)
-          save_response(env, response.status, response.body, head, reason_phrase(response.status_line))
+          head["Content-Length"] = response.body.bytesize.to_s if decoded?(response, decoding) && head.delete("Content-Length")
+          save_response(env, response.status, encoded_body(response.body, head), head, reason_phrase(response.status_line))
         end
       rescue ::Patron::TimeoutError => e
         raise Faraday::TimeoutError, e
@@ -189,6 +205,14 @@ module Faraday
         save_response(env, stats.status, +"", head, reason_phrase(stats.status_line))
       end
 
+      # Patron merges the Session's headers under the request's, by exact name. A Faraday header that only
+      # differs in case from one in the Session takes the Session's spelling, so that it replaces it
+      # instead of both being sent
+      def request_headers(session, env)
+        session_names = session.headers.keys.to_h { |name| [name.to_s.downcase, name] }
+        env.request_headers.to_hash.transform_keys { |name| session_names.fetch(name.to_s.downcase, name) }
+      end
+
       # Only what Faraday sets explicitly is passed, so that the Session's own settings (the adapter's
       # defaults, and what the configuration block changed) stay in force for everything else
       def request_options(session, env, headers)
@@ -197,7 +221,9 @@ module Faraday
           options[:data] = env.body
           # libcurl gives a request body without a Content-Type the form type, which Net::HTTP no longer
           # does: an empty header stops it, and is not sent
-          headers["Content-Type"] = "" unless headers.any? { |name, _| name.to_s.casecmp?("Content-Type") }
+          unless [headers, session.headers].any? { |h| h.any? { |name, _| name.to_s.casecmp?("Content-Type") } }
+            headers["Content-Type"] = ""
+          end
         end
 
         request = env.request
@@ -231,7 +257,12 @@ module Faraday
           options[:ssl_verify_hostname] = false if ssl.verify_hostname == false
           options[:cacert] = ssl.ca_file.to_s if ssl.ca_file
           options[:capath] = ssl.ca_path.to_s if ssl.ca_path
-          warn_about_cert_store if ssl.cert_store && !ssl.ca_file && !ssl.ca_path
+          # Verifying against the default bundle instead would trust every public CA where the store may
+          # have been meant to trust one private CA only
+          if ssl.cert_store && !ssl.ca_file && !ssl.ca_path
+            raise ArgumentError, "Faraday::Adapter::Patron can not use ssl.cert_store: libcurl verifies " \
+                                 "certificates against a CA file or directory, so give ssl.ca_file or ssl.ca_path"
+          end
         end
 
         client_cert(ssl.client_cert, options)
@@ -306,14 +337,6 @@ module Faraday
         URI.encode_www_form_component(value).gsub("+", "%20")
       end
 
-      def warn_about_cert_store
-        return if @warned_about_cert_store
-
-        @warned_about_cert_store = true
-        warn "Faraday::Adapter::Patron can not use ssl.cert_store: libcurl verifies certificates against " \
-             "a CA file or directory, so give ssl.ca_file or ssl.ca_path. Its default CA bundle is used instead."
-      end
-
       # The headers as a Faraday::Utils::Headers takes them, which gives them their usual casing so that
       # they can be deleted from by name. When libcurl has decompressed the body the headers still
       # describe the compressed one, so Content-Encoding goes; Net::HTTP does the same
@@ -332,11 +355,26 @@ module Faraday
           headers.any? { |name, value| name.to_s.casecmp?("Accept-Encoding") && value.to_s.include?("gzip") }
       end
 
+      # A 304 or a 204 has no body that could have been decompressed, and its headers describe the
+      # representation stored elsewhere, so they stay as they are
       def decoded?(response, decoding)
         return false unless decoding
+        return false if response.status < 200 || response.status == 204 || response.status == 304
 
         encoding = response.headers["Content-Encoding"]
         !encoding.nil? && !Array(encoding).all? { |e| e.to_s.strip.casecmp?("identity") }
+      end
+
+      # Tagged with the charset the Content-Type names, as Net::HTTP does; binary when there is none or
+      # Ruby does not know it
+      def encoded_body(body, headers)
+        return body if body.nil? || body.empty?
+
+        charset = headers["Content-Type"].to_s[CHARSET_RE, 1] or return body
+        encoding = Encoding.find(charset)
+        body.encoding == encoding ? body : body.dup.force_encoding(encoding)
+      rescue ArgumentError
+        body
       end
 
       def reason_phrase(status_line)

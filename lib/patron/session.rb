@@ -181,6 +181,17 @@ module Patron
       @force_ipv4 ||= false
     end
 
+    # @return [String] with the password and the client key redacted, see Request#inspect
+    def inspect
+      shown = instance_variables.filter_map do |ivar|
+        value = instance_variable_get(ivar)
+        next if value.nil?
+        name = ivar.to_s.delete_prefix("@").to_sym
+        "#{name}=#{Request::SECRET_ATTRIBUTES.include?(name) ? '[REDACTED]' : value.inspect}"
+      end
+      "#<#{self.class} #{shown.join(' ')}>"
+    end
+
     # Turn on cookie handling for this session, storing them in memory by
     # default or in +file+ if specified. The `file` must be readable and
     # writable. Calling multiple times will add more files.

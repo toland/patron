@@ -334,10 +334,13 @@ conn = Faraday.new("https://example.com") do |f|
 end
 ```
 
-Options Faraday sets on the connection or the request take precedence over the block. What the
-adapter can't do: `ssl.cert_store` (libcurl verifies against a CA file or directory, so use
-`ca_file` or `ca_path`), `ssl.max_version`, `ssl.ciphers`, `write_timeout`, `bind` and parallel
-requests.
+Options Faraday sets on the connection or the request take precedence over the block. Up to 8
+idle Sessions are kept (`f.adapter :patron, max_idle_sessions: 32` for more), and cookies, if you
+turn them on in the block, are kept per Session. What the adapter can't do: `ssl.cert_store`
+(libcurl verifies against a CA file or directory, so it raises - use `ca_file` or `ca_path`),
+`ssl.max_version`, `ssl.ciphers`, `write_timeout`, `bind` and parallel requests. A
+Content-Encoding libcurl doesn't know fails the request, where Net::HTTP would hand over the
+encoded body; turn `automatic_content_encoding` off in the block for servers that send those.
 
 Besides its own specs, CI runs Faraday's integration specs - against httpbin, two proxies and an
 HTTPS server of their own - with Patron as the default adapter. To run them locally you need Docker:
