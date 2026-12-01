@@ -137,12 +137,105 @@ This depends on the TLS library libcurl is built against: with GnuTLS these surf
 Client certificates are tested with the OpenSSL and LibreSSL backends - libcurl's Secure Transport backend
 can't load a PEM certificate from a file at all.
 
+`ssl_cert` and `ssl_key` are paths to files. The certificate and key can also be given as they are,
+with no file on disk, as `client_cert` and `client_key` - the PEM text itself (or the PKCS#12 bytes,
+with `ssl_cert_type = "P12"`) - if libcurl's TLS backend supports that (OpenSSL does):
+
+```ruby
+sess.client_cert = File.read("/path/to/client.pem")
+sess.client_key = File.read("/path/to/client_key.pem")
+```
+
+`verify_hostname = false` accepts a certificate issued for another host name while still checking
+who signed it.
+
+### Trusting your own CAs
+
+There are two ways to tell a Session which CAs to trust, and they exclude each other: assigning one
+clears the other, and giving both to `Session.new` or to one request raises `ArgumentError`.
+
+The first is what libcurl takes natively, and the one to use: `cert_bundle_path` is the path to a PEM
+bundle, `cert_directory_path` the path to a directory of hashed certificates (as `openssl rehash`
+leaves it), `cert_bundle` the PEM text itself. `cert_bundle_path` and `cert_directory_path` can go
+together. `cert_bundle_path` was called `cacert` in Patron 1.1, which still works but warns.
+
+```ruby
+sess.cert_bundle_path = "/etc/ssl/private-ca.pem"
+sess.cert_directory_path = "/etc/ssl/private-cas"
+sess.cert_bundle = ENV.fetch("PRIVATE_CA_PEM")
+```
+
+Whichever of them you give replaces the CAs libcurl was built with (its CA bundle and CA directory)
+rather than adding to them. The exception is the libcurl macOS ships, which falls back to the system's
+trust settings whatever it is given - on macOS these can add trust, but not take any away. A libcurl
+from Homebrew does what it is told.
+
+The second is `cert_store`, an `OpenSSL::X509::Store`, for when that is all you have:
+
+```ruby
+sess.cert_store = store # cert_bundle_path, cert_directory_path and cert_bundle are nil now
+sess.cert_bundle_path = "/etc/ssl/private-ca.pem" # and cert_store is nil again
+```
+
+libcurl can't take a store, so for a request with one libcurl verifies nothing itself and leaves it to
+the store:
+
+* Each time a connection is up - the TLS handshake done, nothing of the request sent yet - the
+  certificates the server presented go to the store, which verifies them for a TLS server with its
+  flags, CRLs and `verify_callback`. The server's certificate also has to be issued for the host name,
+  unless `verify_hostname` is `false`.
+* That happens for every connection, so each hop of a redirect is verified by the store too. A plain
+  HTTP hop has nothing to verify. Through a proxy, it is the server at the other end of the tunnel.
+* If the store refuses, the request raises `Patron::CertificateVerificationError`, and nothing of it
+  has been sent.
+* Such a request never reuses a connection, its own or another request's, and does not resume a TLS
+  session either: every request, and every hop of a redirect, makes a new connection with a full
+  handshake. That is the price of the store seeing every certificate.
+* A client certificate, if there is one, is presented during that handshake - before the store has
+  looked at the server, since libcurl's own verification is off for these connections.
+* It needs a libcurl TLS backend that reports the server's certificates (OpenSSL, LibreSSL and GnuTLS do).
+
+### What the TLS attributes take
+
+They are Session attributes, `Session.new` keywords and per-request options alike. Given to a request as
+`nil`, the CA attributes (`cert_bundle_path`, `cert_directory_path`, `cert_bundle`, `cert_store`) count as
+not given, and the Session's apply.
+
+| Attribute | Takes | Example | libcurl option |
+|---|---|---|---|
+| `cert_bundle_path` | path to a PEM file of CA certificates (was `cacert`) | `"/etc/ssl/private-ca.pem"` | `CURLOPT_CAINFO` |
+| `cert_directory_path` | path to a directory of hashed CA certificates | `"/etc/ssl/private-cas"` | `CURLOPT_CAPATH` |
+| `cert_bundle` | the PEM text of one or more CA certificates | `ca.to_pem` | `CURLOPT_CAINFO_BLOB` |
+| `cert_store` | an `OpenSSL::X509::Store` | `OpenSSL::X509::Store.new.tap(&:set_default_paths)` | none, see above |
+| `verify_hostname` | `false` to skip only the host name check | `false` | `CURLOPT_SSL_VERIFYHOST` |
+| `ssl_cert` | path to the client certificate file | `"/path/to/client.p12"` | `CURLOPT_SSLCERT` |
+| `client_cert` | the client certificate itself, PEM text or PKCS#12 bytes | `File.binread("client.p12")` | `CURLOPT_SSLCERT_BLOB` |
+| `ssl_cert_type` | the form of `ssl_cert` or `client_cert`: `"PEM"` (default), `"DER"` or `"P12"` | `"P12"` | `CURLOPT_SSLCERTTYPE` |
+| `ssl_key` | path to the PEM private key, unless it is in the certificate | `"/path/to/client_key.pem"` | `CURLOPT_SSLKEY` |
+| `client_key` | the PEM text of the private key itself | `ENV.fetch("CLIENT_KEY_PEM")` | `CURLOPT_SSLKEY_BLOB` |
+| `ssl_key_password` | the password of an encrypted key | `"secret"` | `CURLOPT_KEYPASSWD` |
+
+What is plainly meant for another attribute raises as soon as it is assigned, not on the first
+request. A path given where the certificate itself goes raises `ArgumentError`, whether it is a String or a
+Pathname. `cert_bundle` raises `TypeError` for anything but a String or a Pathname, and `ArgumentError`
+for a String with no PEM certificate in it - a path to a file or a directory (pointing at `cert_bundle_path` or
+`cert_directory_path`), DER (with how to convert it: `OpenSSL::X509::Certificate.new(der).to_pem`) or
+anything else. `cert_bundle_path` and `cert_directory_path` raise `ArgumentError` for PEM text and
+`TypeError` for anything but a String or a Pathname, `client_cert` and `client_key` raise `ArgumentError` for
+a Pathname or a path to an existing file and `TypeError` for anything else but a String, and `cert_store`
+raises `TypeError` for anything but a store. Whether a path exists is left to libcurl.
+
+libcurl's GnuTLS backend takes none of `cert_bundle`, `client_cert` and `client_key` (as of libcurl 7.88).
+A request given one of them raises a `Patron::Error` saying so, before connecting, rather than going ahead
+without it.
+
 ## Streaming responses
 
 `Session#stream` (and `get_stream`, `post_stream`, `put_stream`, `patch_stream`) yields the response as
 soon as its head has arrived, and the block receives the body by reading from it. Nothing is buffered
 meanwhile: every read drives libcurl until some bytes have arrived. `timeout` still bounds the whole
-transfer, so set it to 0 and use `read_timeout` to bound the wait for each next piece:
+transfer, so set it to 0 and use `read_timeout` to bound the wait for each next piece. Connecting is not
+part of that wait, a redirect's next hop included - `connect_timeout` bounds it:
 
 ```ruby
 stats = sess.get_stream("/events", { "Accept" => "text/event-stream" }, timeout: 0, read_timeout: 30) do |stream|
@@ -263,7 +356,8 @@ Sharing Session objects between requests will also allow you to benefit from per
 Every `Session` owns a libcurl multi handle with its own connection cache, plus a share handle for
 cookies, DNS entries and TLS sessions. If you create the Session once and use it for multiple requests
 to the same hostname/port/protocol, the connection gets reused, following libcurl's rules on
-[connection reuse.](https://everything.curl.dev/libcurl/connectionreuse.html)
+[connection reuse.](https://everything.curl.dev/libcurl/connectionreuse.html) Requests with a `cert_store`
+are the exception: each of them makes connections of its own, see [Trusting your own CAs](#trusting-your-own-cas).
 
 ## Interrupting requests
 

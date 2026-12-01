@@ -1,5 +1,45 @@
 ### Unreleased
 
+* `Session#cacert` is `cert_bundle_path` now, the path to a PEM bundle of CA certificates. `cacert` still
+  works - as a Session or Request attribute, a `Session.new` keyword and a request option - and warns once
+* The CA and client certificate attributes check what they are given as it is assigned, and raise on the
+  spot when it is plainly meant for another one: `cert_bundle` takes only PEM text (a path, DER or a
+  non-String raise, saying what to use instead), `cert_bundle_path` and `cert_directory_path` refuse PEM
+  text and anything but a String or a Pathname, and `client_cert` and `client_key` refuse a path to an
+  existing file and anything else but a String
+* Fix: `cert_bundle_path` (formerly `cacert`), and the new `cert_directory_path` and `cert_bundle`, replace
+  the CA bundle and directory libcurl was built with instead of adding to them. Before, on a distribution
+  whose libcurl has a default CA directory (`/etc/ssl/certs` on Debian and Ubuntu), `cacert` pointing at
+  a private CA still let every public CA through as well. The libcurl macOS ships falls back to the
+  system's trust settings whatever it is given, so there these can still only add trust
+* `Session#verify_hostname = false` accepts a server certificate issued for another host name while
+  still verifying its CA (libcurl's `CURLOPT_SSL_VERIFYHOST`)
+* `Session#cert_directory_path`, a directory of CA certificates (`CURLOPT_CAPATH`)
+* `Session#cert_bundle`, the CA certificates themselves rather than a file of them (`CURLOPT_CAINFO_BLOB`)
+* `Session#cert_store`, an `OpenSSL::X509::Store` to verify servers with, for when there are no CA files
+  to give (also a Request attribute and a request option). libcurl verifies nothing itself for such a
+  request: once each connection is up, and before the request goes out on it, the store verifies the
+  certificates the server presented and the host name is checked, for every connection - each hop of a
+  redirect too. A store that refuses raises `Patron::CertificateVerificationError`, with nothing sent.
+  These requests never reuse a connection or resume a TLS session, so each one makes a full handshake,
+  and a client certificate is presented in that handshake before the store has seen the server.
+  `cert_store` and `cert_bundle_path`/`cert_directory_path`/`cert_bundle` are the two ways to name the
+  CAs to trust, and assigning one clears the other; given to a request as `nil`, any of them counts as
+  not given
+* `Session#peer_certificates(url)` returns the certificates a server presents in the TLS handshake,
+  unverified, without sending a request (`CURLOPT_CONNECT_ONLY` with `CURLOPT_CERTINFO`)
+* `Session#client_cert` and `#client_key` take the client certificate and key themselves instead of
+  paths to them (`CURLOPT_SSLCERT_BLOB`, `CURLOPT_SSLKEY_BLOB`). libcurl's GnuTLS backend would leave
+  them out of the handshake without a word, so with it they raise `Patron::ClientCertificateError`, as
+  `cert_bundle`, which it does not take either, raises `Patron::Error`
+* `read_timeout` bounds the wait for the server only. Its clock starts once the connection (and TLS
+  handshake) is up and stops while libcurl connects to a redirect's next hop, so connecting is bounded
+  by `connect_timeout` alone, and a request body being sent counts as activity: a slow upload used to
+  raise `Patron::TimeoutError` once it outlasted the timeout
+* `Request#inspect` and `Session#inspect` redact the password, the key password, the client key, the
+  `Authorization`, `Proxy-Authorization` and `Cookie` headers, and the password in `url`, `base_url` and
+  `proxy`
+* The positional-argument forms deprecated in 1.0 say they go away in a future release, not in 1.1
 * `Response#headers`, and the headers and trailers of `ResponseStream` and `TransferStats`, are a
   `Patron::Headers` - a Hash whose lookups ignore the case of the header name, since HTTP/2, HTTP/3 and
   Puma 8 send header names lowercase where most other servers capitalize them. The keys stay as they were

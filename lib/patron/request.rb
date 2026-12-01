@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'patron/util'
+require 'patron/tls_checks'
 
 module Patron
 
@@ -11,30 +12,37 @@ module Patron
   class Request
     ATTRIBUTES = %i[
       action url headers timeout connect_timeout dns_cache_timeout max_redirects
-      username password auth_type proxy proxy_type insecure cacert
+      username password auth_type proxy proxy_type insecure cert_bundle_path
       ssl_version http_version ssl_cert ssl_cert_type ssl_key ssl_key_password
       ignore_content_length buffer_size download_byte_limit progress_callback
       automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
-      upload_data file_name multipart read_timeout
+      upload_data file_name multipart read_timeout cert_directory_path verify_hostname client_cert client_key
+      cert_bundle cert_store
     ].freeze
+
+    # The two ways to name the CAs to trust, see Session#cert_store
+    LIBCURL_CA_ATTRIBUTES = %i[cert_bundle_path cert_directory_path cert_bundle].freeze
 
     # Any HTTP token works as a verb; the ones libcurl does not know natively are sent as custom requests
     ACTION_RE = /\A[A-Za-z][A-Za-z0-9-]*\z/
 
     # Attributes without validation of their own
     attr_accessor :url, :username, :password, :file_name, :proxy, :proxy_type, :insecure, :dns_cache_timeout,
-                  :ignore_content_length, :multipart, :cacert, :ssl_version, :http_version,
+                  :ignore_content_length, :multipart, :ssl_version, :http_version,
                   :automatic_content_encoding, :force_ipv4, :download_byte_limit, :low_speed_time,
-                  :low_speed_limit, :progress_callback, :ssl_cert, :ssl_cert_type, :ssl_key, :ssl_key_password
+                  :low_speed_limit, :progress_callback, :ssl_cert, :ssl_cert_type, :ssl_key, :ssl_key_password,
+                  :verify_hostname
 
     attr_reader :action, :headers, :timeout, :connect_timeout, :max_redirects, :auth_type, :buffer_size, :upload_data,
-                :read_timeout
+                :read_timeout, :cert_bundle_path, :cert_directory_path, :cert_bundle, :client_cert, :client_key,
+                :cert_store
 
     # Defaults to a GET with no timeouts and unlimited redirects. Attributes may be given as
     # keywords; `action` and `multipart` are applied first since `upload_data=` depends on them.
     #
     # @param attributes [Hash] attribute values by name
     def initialize(**attributes)
+      attributes = Compat.rename_options(attributes)
       @action = :get
       @headers = {}
       @timeout = 0.0
@@ -45,9 +53,58 @@ module Patron
 
       unknown = attributes.keys - ATTRIBUTES
       raise ArgumentError, "Unknown Request attributes: #{unknown.join(', ')}" unless unknown.empty?
+      Request.check_one_way_to_trust_cas(attributes)
 
       %i[action multipart].each { |first| public_send("#{first}=", attributes[first]) if attributes.key?(first) }
       attributes.each { |name, value| public_send("#{name}=", value) unless %i[action multipart].include?(name) }
+    end
+
+    # The TLS attributes are checked as they are assigned, as on Session: see Session#cert_bundle_path=,
+    # Session#cert_directory_path=, Session#cert_bundle=, Session#cert_store=, Session#client_cert= and
+    # Session#client_key= for what each takes and what raises. As on Session, the CA file, directory and
+    # blob on one side and the store on the other exclude each other: assigning one clears the other,
+    # and giving both to Request.new raises ArgumentError
+
+    # @param path [String, Pathname, nil] the path to a PEM file of CA certificates (`CURLOPT_CAINFO`)
+    def cert_bundle_path=(path)
+      @cert_bundle_path = trusted_ca_source(TLSChecks.ca_path(:cert_bundle_path, path))
+    end
+
+    # @param path [String, Pathname, nil] the path to a directory of hashed CA certificates (`CURLOPT_CAPATH`)
+    def cert_directory_path=(path)
+      @cert_directory_path = trusted_ca_source(TLSChecks.ca_path(:cert_directory_path, path))
+    end
+
+    # @param pem [String, nil] the PEM text of one or more CA certificates (`CURLOPT_CAINFO_BLOB`)
+    def cert_bundle=(pem)
+      @cert_bundle = trusted_ca_source(TLSChecks.cert_bundle(pem))
+    end
+
+    # @param store [OpenSSL::X509::Store, nil] the store to verify every connection of the request with
+    # @raise [TypeError] for anything but a store
+    def cert_store=(store)
+      TLSChecks.cert_store(store)
+      @cert_bundle_path = @cert_directory_path = @cert_bundle = nil unless store.nil?
+      @cert_store = store
+    end
+
+    # @param certificate [String, nil] PEM text, or PKCS#12 bytes with #ssl_cert_type "P12" (`CURLOPT_SSLCERT_BLOB`)
+    def client_cert=(certificate)
+      @client_cert = TLSChecks.client_credential(:client_cert, certificate)
+    end
+
+    # @param key [String, nil] the PEM text of the private key (`CURLOPT_SSLKEY_BLOB`)
+    def client_key=(key)
+      @client_key = TLSChecks.client_credential(:client_key, key)
+    end
+
+    # @api private
+    # @raise [ArgumentError] when the attributes name the CAs to trust both ways
+    def self.check_one_way_to_trust_cas(attributes)
+      given = LIBCURL_CA_ATTRIBUTES.select { |name| attributes[name] }
+      return if given.empty? || attributes[:cert_store].nil?
+
+      raise ArgumentError, "Give either cert_store or #{given.join(' and ')}, not both: they are two ways to say which CAs to trust"
     end
 
     # Set the type of authentication to use for this request.
@@ -105,7 +162,8 @@ module Patron
     end
 
     # Sets how long to wait for the next piece of the response, counted from the previous one
-    # (or from the start of the request), as opposed to #timeout which bounds the whole transfer.
+    # (or from when the connection is up), as opposed to #timeout which bounds the whole transfer.
+    # Connecting, a redirect's next hop included, is left to #connect_timeout.
     # Exceeding it raises Patron::TimeoutError.
     #
     # @param seconds [#to_f, nil] fractional seconds allowed, nil for no limit
@@ -146,6 +204,43 @@ module Patron
     # @return [Hash{Symbol => Object}] every attribute by name
     def to_h = ATTRIBUTES.to_h { |name| [name, public_send(name)] }
 
+    # Secrets are left out, so that a Request in a log or an exception message does not give them away
+    SECRET_ATTRIBUTES = %i[password ssl_key_password client_key].freeze
+    # Headers whose values are credentials
+    SECRET_HEADERS = %w[authorization proxy-authorization cookie].freeze
+    # Attributes holding a URL that may carry a user name and password
+    URL_ATTRIBUTES = %i[url base_url proxy].freeze
+    REDACTED = '[REDACTED]'
+    private_constant :SECRET_HEADERS, :URL_ATTRIBUTES, :REDACTED
+
+    # @return [String] the attributes that are set, with the secrets among them redacted
+    def inspect
+      shown = to_h.filter_map do |name, value|
+        next if value.nil?
+        "#{name}=#{Request.inspect_attribute(name, value)}"
+      end
+      "#<#{self.class} #{shown.join(' ')}>"
+    end
+
+    # @api private
+    # @return [String] the value as #inspect shows it, the secrets in it redacted: secret attributes as
+    #   a whole, credential headers, and the password in a URL (or the user, when there is no password)
+    def self.inspect_attribute(name, value)
+      if SECRET_ATTRIBUTES.include?(name)
+        REDACTED
+      elsif name == :headers && value.is_a?(Hash)
+        value.to_h { |header, v| [header, SECRET_HEADERS.include?(header.to_s.downcase) ? REDACTED : v] }.inspect
+      elsif URL_ATTRIBUTES.include?(name) && value.is_a?(String)
+        value.sub(%r{\A((?:[a-z][a-z0-9+.-]*:)?//|(?![a-z][a-z0-9+.-]*://))([^/?#@\s]*)@}i) do
+          prefix, userinfo = $1, $2
+          user, password = userinfo.split(":", 2)
+          password ? "#{prefix}#{user}:#{REDACTED}@" : "#{prefix}#{REDACTED}@"
+        end.inspect
+      else
+        value.inspect
+      end
+    end
+
     # @return [Boolean] whether the other request is configured identically
     def eql?(other)
       other.is_a?(Request) && to_h == other.to_h
@@ -164,6 +259,11 @@ module Patron
     end
 
     private
+
+    def trusted_ca_source(value)
+      @cert_store = nil unless value.nil?
+      value
+    end
 
     def validate_timeout(seconds)
       return nil if seconds.nil?

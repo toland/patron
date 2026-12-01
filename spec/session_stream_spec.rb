@@ -3,6 +3,8 @@
 require 'socket'
 require 'stringio'
 require 'tempfile'
+require 'cgi'
+require 'openssl'
 require 'timeout'
 
 describe "Patron::Session#stream", :session do
@@ -434,6 +436,49 @@ describe "Patron::Session#stream", :session do
       expect { session.get("/timeout?millis=2000") }.to raise_error(Patron::TimeoutError, /read timeout/i)
       expect(monotonic - started).to be < 1.5
       expect(session.get("/slow-chunks?count=4&delay=0.1").body.bytesize).to eq(4096)
+    end
+
+    it "does not count connecting to the next hop of a redirect", :timing do
+      certs = File.join(__dir__, 'support', 'certs')
+      context = OpenSSL::SSL::SSLContext.new
+      context.cert = OpenSSL::X509::Certificate.new(File.read(File.join(certs, 'cacert.pem')))
+      context.key = OpenSSL::PKey.read(File.read(File.join(certs, 'privkey.pem')))
+      server = TCPServer.new('127.0.0.1', 0)
+      # Takes a second over the TLS handshake, more than the read timeout
+      thread = Thread.new do
+        conn = server.accept
+        sleep 1
+        tls = OpenSSL::SSL::SSLSocket.new(conn, context)
+        tls.accept
+        nil while (line = tls.gets) && line != "\r\n"
+        tls.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        tls.close
+      end
+
+      url = "https://127.0.0.1:#{server.addr[1]}/"
+      response = session.request(:get, "/redirect-to?url=#{CGI.escape(url)}", {}, read_timeout: 0.4, connect_timeout: 5, insecure: true)
+      expect([response.status, response.body, response.redirect_count]).to eq([200, "ok", 1])
+    ensure
+      thread&.join(5)
+      server&.close
+    end
+
+    it "does not count the time spent sending a slow request body", :timing do
+      # Six pieces with 0.2 s between them, each one well inside the read timeout, the upload not
+      slow_body = Class.new do
+        def initialize = @pieces = Array.new(6) { 'x' * 1024 }
+        def size = 6 * 1024
+
+        def read(_length = nil, buffer = nil)
+          piece = @pieces.shift or return nil
+          sleep 0.2
+          buffer ? buffer.replace(piece) : piece
+        end
+      end.new
+
+      response = session.request(:put, "/testpost", { 'Content-Type' => 'application/octet-stream' },
+                                 data: slow_body, read_timeout: 0.5)
+      expect(readback(response.body).body.bytesize).to eq(6 * 1024)
     end
 
     it "is validated by Request" do

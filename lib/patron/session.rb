@@ -2,6 +2,7 @@
 
 require 'uri'
 require 'patron/error'
+require 'patron/tls_checks'
 require 'patron/request'
 require 'patron/header_parser'
 require 'patron/headers'
@@ -79,21 +80,207 @@ module Patron
     # "HTTPv2_0", "HTTPv2_TLS", "HTTPv2_PRIOR", "HTTPv3" and (with libcurl 7.88+) "HTTPv3_ONLY".
     attr_accessor :http_version
 
-    # @return [String] path to the CA file used for certificate verification, or `nil` if CURL default is used
-    attr_accessor :cacert
+    # @!group Trusted CAs
+    #
+    # There are two ways to say which CAs to trust, and they exclude each other: what libcurl takes
+    # natively (#cert_bundle_path, #cert_directory_path, #cert_bundle - use these when you can), or an
+    # OpenSSL::X509::Store (#cert_store). Assigning one way clears the other, and giving both to
+    # Session.new or to one request raises ArgumentError; a request that names its CAs one way replaces
+    # whatever the Session has, either way, and `nil` given to a request counts as not given. With none
+    # of them, libcurl uses the CAs it was built with; any of the first three replaces those rather
+    # than adding to them. Each writer checks what it is given and raises on the spot, rather than
+    # from the first request, when it is plainly meant for one of the others.
 
-    # @return [String] path to the client SSL certificate file, or `nil` if no client certificate is used
+    # The path to a file of CA certificates in PEM, one after the other, such as the bundle your OS
+    # ships or one with your private CA in it. Was `cacert` in Patron 1.1, which still works and warns.
+    #
+    #   session.cert_bundle_path = "/etc/ssl/private-ca.pem"
+    #
+    # libcurl's `CURLOPT_CAINFO`. Goes together with #cert_directory_path; clears #cert_store. For the
+    # PEM text itself use #cert_bundle, for an OpenSSL::X509::Store #cert_store. Replaces the CA bundle
+    # and directory libcurl was built with - except with the libcurl macOS ships, which falls back to
+    # the system's trust settings whatever it is given.
+    #
+    # @return [String, Pathname, nil] the path, or `nil` for the libcurl default
+    attr_reader :cert_bundle_path
+
+    # The path to a directory of CA certificates in PEM, each named by the hash of its subject (as
+    # `openssl rehash` or `c_rehash` leave them). libcurl looks certificates up in it as it needs them.
+    #
+    #   session.cert_directory_path = "/etc/ssl/private-cas"
+    #
+    # libcurl's `CURLOPT_CAPATH`. Goes together with #cert_bundle_path; clears #cert_store. Not every
+    # TLS backend supports it (OpenSSL does).
+    #
+    # @return [String, Pathname, nil] the path, or `nil` for none
+    attr_reader :cert_directory_path
+
+    # The CA certificates themselves, as the PEM text of one or more certificates one after the
+    # other - what a file for #cert_bundle_path would hold. libcurl copies them, so nothing has to be
+    # written to disk. PEM only: libcurl does not take DER here, convert a DER certificate with
+    # `OpenSSL::X509::Certificate.new(der).to_pem`.
+    #
+    #   session.cert_bundle = ENV.fetch("PRIVATE_CA_PEM") # "-----BEGIN CERTIFICATE-----\nMIID..."
+    #   session.cert_bundle = [root_ca, intermediate_ca].map(&:to_pem).join
+    #
+    # libcurl's `CURLOPT_CAINFO_BLOB`, which needs a TLS backend that supports it, such as OpenSSL.
+    # Clears #cert_store. For a path to the PEM file use #cert_bundle_path.
+    #
+    # @return [String, nil] the PEM text, or `nil` for none
+    attr_reader :cert_bundle
+
+    # An OpenSSL::X509::Store to verify servers with, for when the CAs are not to be had as files or
+    # PEM text - a store with a verify_callback, CRLs or flags of its own, say.
+    #
+    #   session.cert_store = OpenSSL::X509::Store.new.tap(&:set_default_paths)
+    #
+    # libcurl can not take a store, so for a request with one it verifies nothing itself. Instead, each
+    # time a connection is up and before the request goes out on it, the certificates the server
+    # presented go to the store (as an OpenSSL::X509::StoreContext with the SSL server purpose, so its
+    # flags, CRLs and verify_callback all apply), and the server's own certificate has to be issued for
+    # the host name unless #verify_hostname is false. That happens for every connection, each hop of
+    # a redirect included; a plain HTTP hop has nothing to verify. A store that refuses raises
+    # Patron::CertificateVerificationError, and nothing of the request has been sent.
+    #
+    # What that costs: such a request never reuses a connection, its own or another request's, and
+    # does not resume a TLS session either, so every request (and every redirect) makes a new
+    # connection with a full handshake. And libcurl presents the client certificate, if there is one,
+    # during that handshake - before the store has looked at the server. Prefer #cert_bundle_path or
+    # #cert_directory_path when you have the CAs as files. Needs a TLS backend that reports the server's
+    # certificates (OpenSSL, LibreSSL and GnuTLS do). Clears #cert_bundle_path, #cert_directory_path
+    # and #cert_bundle.
+    #
+    # @return [OpenSSL::X509::Store, nil] the store, or `nil` for none
+    attr_reader :cert_store
+
+    # @param path [String, Pathname, nil] the path to a PEM file of CA certificates. Clears #cert_store unless nil
+    # @raise [ArgumentError] for PEM text, which goes to #cert_bundle=
+    # @raise [TypeError] for an OpenSSL::X509::Store, which goes to #cert_store=
+    def cert_bundle_path=(path)
+      @cert_bundle_path = trusted_ca_source(TLSChecks.ca_path(:cert_bundle_path, path))
+    end
+
+    # @param path [String, Pathname, nil] the path to a directory of hashed CA certificates. Clears
+    #   #cert_store unless nil
+    # @raise [ArgumentError] for PEM text, which goes to #cert_bundle=
+    # @raise [TypeError] for an OpenSSL::X509::Store, which goes to #cert_store=
+    def cert_directory_path=(path)
+      @cert_directory_path = trusted_ca_source(TLSChecks.ca_path(:cert_directory_path, path))
+    end
+
+    # @param pem [String, nil] the PEM text of one or more CA certificates. Clears #cert_store unless nil
+    # @raise [ArgumentError] for a Pathname, or a String with no PEM certificate in it - a path (which goes to
+    #   #cert_bundle_path= or #cert_directory_path=), DER or anything else
+    # @raise [TypeError] for anything but a String or a Pathname, such as an OpenSSL::X509::Store
+    def cert_bundle=(pem)
+      @cert_bundle = trusted_ca_source(TLSChecks.cert_bundle(pem))
+    end
+
+    # @param store [OpenSSL::X509::Store, nil] clears #cert_bundle_path, #cert_directory_path and #cert_bundle
+    #   unless nil
+    # @raise [TypeError] for anything but a store
+    def cert_store=(store)
+      TLSChecks.cert_store(store)
+      @cert_bundle_path = @cert_directory_path = @cert_bundle = nil unless store.nil?
+      @cert_store = store
+    end
+    # @!endgroup
+
+    # Whether the server certificate has to be issued for the host name in the URL. `false` accepts a
+    # certificate for another name, while still checking that a trusted CA signed it - for a server
+    # reached by IP address, say. #insecure turns off both checks.
+    #
+    #   session.verify_hostname = false
+    #
+    # libcurl's `CURLOPT_SSL_VERIFYHOST` (0 for `false`). With a #cert_store, which checks the name
+    # itself, `false` has it skip that check the same way.
+    #
+    # @return [Boolean, nil] `nil` (the default) and `true` verify the name, `false` does not
+    attr_accessor :verify_hostname
+
+    # @!group Client certificate
+    #
+    # A client certificate (mutual TLS) is given either as paths to files (#ssl_cert, #ssl_key) or as
+    # the certificate and key themselves (#client_cert, #client_key). #ssl_cert_type says what form
+    # the certificate is in either way, and #ssl_key_password unlocks an encrypted key.
+
+    # The path to the client certificate file, in the form #ssl_cert_type names. A PKCS#12 file
+    # holds the key too; a PEM certificate needs #ssl_key unless the key is in the same file.
+    #
+    #   session.ssl_cert = "/path/to/client.pem"
+    #
+    # libcurl's `CURLOPT_SSLCERT`. To give the certificate itself rather than a path, use #client_cert.
+    #
+    # @return [String, Pathname, nil] the path, or `nil` for no client certificate
     attr_accessor :ssl_cert
 
-    # @return [String] the client SSL certificate file type: "PEM" (the libcurl default), "DER" or "P12" (PKCS#12)
+    # The form the client certificate is in, whether given as #ssl_cert or #client_cert: "PEM" (the
+    # libcurl default), "DER" or "P12" (PKCS#12, which holds the key as well).
+    #
+    #   session.ssl_cert_type = "P12"
+    #
+    # libcurl's `CURLOPT_SSLCERTTYPE`.
+    #
+    # @return [String, Symbol, nil] the type, or `nil` for PEM
     attr_accessor :ssl_cert_type
 
-    # @return [String] path to the PEM private key for the client SSL certificate, if it is not bundled with
-    #   the certificate itself (as it is with PKCS#12)
+    # The path to the PEM private key for the client certificate, when it is not in the certificate
+    # file itself (as it is with PKCS#12).
+    #
+    #   session.ssl_key = "/path/to/client_key.pem"
+    #
+    # libcurl's `CURLOPT_SSLKEY`. To give the key itself rather than a path, use #client_key.
+    #
+    # @return [String, Pathname, nil] the path, or `nil`
     attr_accessor :ssl_key
 
-    # @return [String] the password for the client SSL certificate private key
+    # The password for an encrypted client key, wherever it is: #ssl_key, #client_key, or inside a
+    # PKCS#12 #ssl_cert or #client_cert. Redacted from #inspect.
+    #
+    #   session.ssl_key_password = ENV.fetch("CLIENT_KEY_PASSWORD")
+    #
+    # libcurl's `CURLOPT_KEYPASSWD`.
+    #
+    # @return [String, nil] the password, or `nil` for an unencrypted key
     attr_accessor :ssl_key_password
+
+    # The client certificate itself rather than a path to it: PEM text, or the bytes of a PKCS#12
+    # bundle with #ssl_cert_type "P12". libcurl copies it, so nothing has to be written to disk.
+    #
+    #   session.client_cert = ENV.fetch("CLIENT_CERT_PEM") # "-----BEGIN CERTIFICATE-----\nMIID..."
+    #   session.client_cert = File.binread("client.p12") # with ssl_cert_type = "P12"
+    #
+    # libcurl's `CURLOPT_SSLCERT_BLOB`, which needs a TLS backend that supports it, such as OpenSSL.
+    # Takes the place of #ssl_cert; for a path use that.
+    #
+    # @return [String, nil] the certificate, or `nil`
+    attr_reader :client_cert
+
+    # The private key for the client certificate itself rather than a path to it, as PEM text, when
+    # the key is not part of #client_cert already (as it is with PKCS#12). Redacted from #inspect.
+    #
+    #   session.client_key = ENV.fetch("CLIENT_KEY_PEM") # "-----BEGIN PRIVATE KEY-----\nMIIE..."
+    #
+    # libcurl's `CURLOPT_SSLKEY_BLOB`, which needs a TLS backend that supports it, such as OpenSSL.
+    # Takes the place of #ssl_key; for a path use that.
+    #
+    # @return [String, nil] the key, or `nil`
+    attr_reader :client_key
+
+    # @param certificate [String, nil] PEM text, or PKCS#12 bytes with #ssl_cert_type "P12"
+    # @raise [ArgumentError] for a Pathname, or a String naming an existing file: paths go to #ssl_cert=
+    # @raise [TypeError] for anything else but a String
+    def client_cert=(certificate)
+      @client_cert = TLSChecks.client_credential(:client_cert, certificate)
+    end
+
+    # @param key [String, nil] PEM text
+    # @raise [ArgumentError] for a Pathname, or a String naming an existing file: paths go to #ssl_key=
+    # @raise [TypeError] for anything else but a String
+    def client_key=(key)
+      @client_key = TLSChecks.client_credential(:client_key, key)
+    end
+    # @!endgroup
 
     # @return [Boolean] whether Content-Range and Content-Length headers should be ignored
     attr_accessor :ignore_content_length
@@ -132,8 +319,9 @@ module Patron
 
     # @return [Numeric, nil] how long to wait for the next piece of the response, in seconds,
     #    counted from the previous one. Unlike #timeout it does not bound the whole transfer,
-    #    which makes it the one to use for streams. Defaults to nil, no limit. Exceeding it
-    #    raises Patron::TimeoutError.
+    #    which makes it the one to use for streams. Connecting does not count, for a redirect's
+    #    next hop neither (#connect_timeout bounds that), and sending the request body counts as
+    #    activity. Defaults to nil, no limit. Exceeding it raises Patron::TimeoutError.
     # @see Patron::Request#read_timeout=
     attr_accessor :read_timeout
 
@@ -148,6 +336,8 @@ module Patron
     # @param options [Hash] the writable attributes of the Session, by name
     # @yield self
     def initialize(**options, &block)
+      options = Compat.rename_options(options)
+      Request.check_one_way_to_trust_cas(options)
       options.each do |attribute, value|
         public_send("#{attribute}=", value)
       end
@@ -161,6 +351,18 @@ module Patron
       @max_redirects ||= 5
       @auth_type ||= :basic
       @force_ipv4 ||= false
+    end
+
+    # @return [String] with the passwords, the client key, credential headers and the passwords in
+    #   URLs redacted, see Request#inspect
+    def inspect
+      shown = instance_variables.filter_map do |ivar|
+        value = instance_variable_get(ivar)
+        next if value.nil?
+        name = ivar.to_s.delete_prefix("@").to_sym
+        "#{name}=#{Request.inspect_attribute(name, value)}"
+      end
+      "#<#{self.class} #{shown.join(' ')}>"
     end
 
     # Turn on cookie handling for this session, storing them in memory by
@@ -442,6 +644,25 @@ module Patron
       handle_request(build_request(action, url, headers, **options))
     end
 
+    # Connects to the server `url` names and goes through the TLS handshake, then returns the certificates
+    # the server presented, without sending a request. They are NOT verified - not against a CA, not for
+    # the host name - since what they are for is to be verified by the caller, with something libcurl can
+    # not do the verifying with, such as an OpenSSL::X509::Store. The connection is closed afterwards.
+    # libcurl reports the certificates with most TLS backends, OpenSSL among them; with one that does not
+    # the Array is empty. #cert_store does not use this: it verifies the certificates of the connection
+    # each request makes.
+    #
+    # @param url[String] an https URL, or one relative to #base_url
+    # @param options[Hash] Request attributes that bear on connecting, such as `:proxy`, `:connect_timeout`
+    #   or a client certificate. `:data`, `:file`, `:multipart`, `:query` and `:cert_store` are disregarded
+    # @return [Array<String>] the certificates in PEM, the server's own first, then whatever intermediates it sent
+    def peer_certificates(url, **options)
+      options = options.except(:data, :file, :multipart, :query, :cert_store)
+      request = build_request(:get, url, {}, **options)
+      request.cert_store = nil
+      handle_peer_certificates(request)
+    end
+
     # Returns the class that will be used to build a Response
     # from a Curl call.
     #
@@ -463,13 +684,22 @@ module Patron
     # @param url[#to_s] the addition to the base url component, or a complete URL
     # @param headers[Hash] a hash of headers, "Expect" will be automatically set to an empty string if not provided
     # @param options[Hash] any overriding options (will shadow the options from the Session object).
-    #   `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=)
+    #   `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=).
+    #   The CAs to trust, given either way (`:cert_bundle_path`, `:cert_directory_path`, `:cert_bundle`, or
+    #   `:cert_store`), replace the Session's, either way; given as `nil` they count as not given
     # @return [Patron::Request] the request that will be passed to ++handle_request++
     def build_request(action, url, headers = {}, **options)
       # Without an empty Expect header uploads wait for a "100 Continue" that may never come
       headers = { 'Expect' => '' }.merge(self.headers).merge(headers)
 
-      attributes = REQUEST_ATTRIBUTES_FROM_SESSION.to_h { |name| [name, options.fetch(name) { public_send(name) }] }
+      options = Compat.rename_options(options)
+      options = options.reject { |name, value| CA_OPTIONS.include?(name) && value.nil? }
+      Request.check_one_way_to_trust_cas(options)
+      own_cas = CA_OPTIONS.any? { |name| options.key?(name) }
+      attributes = REQUEST_ATTRIBUTES_FROM_SESSION.to_h do |name|
+        default = own_cas && CA_OPTIONS.include?(name) ? nil : public_send(name)
+        [name, options.fetch(name, default)]
+      end
       Request.new(
         **attributes,
         action: action,
@@ -487,10 +717,19 @@ module Patron
     REQUEST_ATTRIBUTES_FROM_SESSION = %i[
       automatic_content_encoding timeout connect_timeout dns_cache_timeout low_speed_time low_speed_limit
       force_ipv4 max_redirects username password proxy proxy_type auth_type insecure ssl_version http_version
-      cacert ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
-      download_byte_limit progress_callback read_timeout
+      cert_bundle_path ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
+      download_byte_limit progress_callback read_timeout cert_directory_path verify_hostname client_cert client_key
+      cert_bundle cert_store
     ].freeze
     private_constant :REQUEST_ATTRIBUTES_FROM_SESSION
+
+    CA_OPTIONS = [*Request::LIBCURL_CA_ATTRIBUTES, :cert_store].freeze
+    private_constant :CA_OPTIONS
+
+    def trusted_ca_source(value)
+      @cert_store = nil unless value.nil?
+      value
+    end
 
     # The ensure is what aborts the transfer on break, return, raise, Thread#kill or Task#stop.
     # A transfer_start that raised has cleaned up after itself - and when it raised because

@@ -257,6 +257,29 @@ SSEInvalidUTF8Servlet = Proc.new {|env|
   [200, SSE_HEADERS, ["data: fine\n\n", "data: caf\xE9\n\n".b]]
 }
 
+# Counts the requests that reach it by `key`, for a spec to tell whether one was sent at all.
+# /hits?key= reads the count back
+HITS = Hash.new(0)
+HITS_LOCK = Mutex.new
+
+CountServlet = Proc.new {|env|
+  key = Rack::Utils.parse_nested_query(env['QUERY_STRING']).fetch('key', 'default')
+  env['rack.input'].read
+  count = HITS_LOCK.synchronize { HITS[key] += 1 }
+  [200, {'content-type' => 'text/plain'}, ["#{env['REQUEST_METHOD']} #{count}"]]
+}
+
+HitsServlet = Proc.new {|env|
+  key = Rack::Utils.parse_nested_query(env['QUERY_STRING']).fetch('key', 'default')
+  [200, {'content-type' => 'text/plain'}, [HITS_LOCK.synchronize { HITS[key] }.to_s]]
+}
+
+# A 307 to any URL, given as `url`, so the method and the body go along
+RedirectToServlet = Proc.new {|env|
+  env['rack.input'].read
+  [307, {'location' => Rack::Utils.parse_nested_query(env['QUERY_STRING']).fetch('url')}, []]
+}
+
 run Rack::URLMap.new({
   "/" => Proc.new {|env| [200, {'content-length' => '7'}, ['Welcome']]},
   "/test" => ReadbackServlet,
@@ -286,4 +309,7 @@ run Rack::URLMap.new({
   "/sse-error" => SSEErrorServlet,
   "/sse-invalid-utf8" => SSEInvalidUTF8Servlet,
   "/sse-post" => SSEPostServlet,
+  "/count" => CountServlet,
+  "/hits" => HitsServlet,
+  "/redirect-to" => RedirectToServlet,
 })

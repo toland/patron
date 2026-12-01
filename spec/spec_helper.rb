@@ -23,12 +23,15 @@ Dir[File.join(__dir__, 'support', '**', '*.rb')].sort.each { |fn| require fn }
 HTTP_PORT = Integer(ENV.fetch('PATRON_TEST_HTTP_PORT', 9001))
 HTTPS_PORT = Integer(ENV.fetch('PATRON_TEST_HTTPS_PORT', 9043))
 MTLS_PORT = Integer(ENV.fetch('PATRON_TEST_MTLS_PORT', 9044))
+# Serves a certificate from another CA (support/other_ca.rb)
+OTHER_CA_PORT = Integer(ENV.fetch('PATRON_TEST_OTHER_CA_PORT', 9045))
 
 http_server = Fork.new { PatronTestServer.start(false, HTTP_PORT) }
 https_server = Fork.new { PatronTestServer.start(true, HTTPS_PORT) }
 mtls_server = Fork.new do
   PatronTestServer.start(true, MTLS_PORT, client_ca: File.join(__dir__, 'support', 'certs', 'client_ca.pem'))
 end
+other_ca_server = Fork.new { PatronTestServer.start(true, OTHER_CA_PORT, cert: OtherCA::CERT_FILE, key: OtherCA::KEY_FILE) }
 
 def wait_for_port(port, timeout: 15)
   deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
@@ -41,11 +44,12 @@ def wait_for_port(port, timeout: 15)
   end
 end
 
-[HTTP_PORT, HTTPS_PORT, MTLS_PORT].each { |port| wait_for_port(port) }
+[HTTP_PORT, HTTPS_PORT, MTLS_PORT, OTHER_CA_PORT].each { |port| wait_for_port(port) }
 
 RSpec.configure do |c|
   c.after(:suite) do
-    [http_server, https_server, mtls_server].each { |s| s.kill("TERM") }
-    [http_server, https_server, mtls_server].each(&:wait)
+    servers = [http_server, https_server, mtls_server, other_ca_server]
+    servers.each { |s| s.kill("TERM") }
+    servers.each(&:wait)
   end
 end

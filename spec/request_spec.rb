@@ -130,4 +130,31 @@ describe Patron::Request, :unit do
     expect(restored.ssl_version).to eq("TLSv1_2")
     expect(restored.download_byte_limit).to eq(10)
   end
+
+  it "redacts the password, the key password and the client key in #inspect" do
+    request = Patron::Request.new(url: "http://example.com", password: "hunter2", ssl_key_password: "k3y",
+                                  client_key: "-----BEGIN PRIVATE KEY-----")
+    expect(request.inspect).to include('url="http://example.com"')
+    expect(request.inspect).not_to include("hunter2", "k3y", "BEGIN PRIVATE KEY")
+    expect(Patron::Session.new(password: "hunter2", client_key: "-----BEGIN PRIVATE KEY-----").inspect)
+      .not_to include("hunter2", "BEGIN PRIVATE KEY")
+  end
+
+  it "redacts credential headers and the passwords in URLs in #inspect" do
+    headers = { "Authorization" => "Bearer s3cret", "proxy-authorization" => "Basic cHc=", "Cookie" => "sid=abc",
+                "X-Other" => "shown" }
+    request = Patron::Request.new(url: "https://user:urlpw@example.com/x", proxy: "pu:proxypw@proxy:3128", headers: headers)
+    session = Patron::Session.new(base_url: "https://token@example.com/", proxy: "http://pu:proxypw@proxy:3128",
+                                  headers: headers)
+
+    [request.inspect, session.inspect, session.build_request(:get, "/x").inspect].each do |shown|
+      expect(shown).not_to include("s3cret", "cHc=", "sid=abc", "urlpw", "proxypw", "token")
+      # Ruby 3.3 prints a Hash as {"a"=>"b"}, 3.4 as {"a" => "b"}
+      expect(shown).to match(/"X-Other" ?=> ?"shown"/).and match(/"Authorization" ?=> ?"\[REDACTED\]"/)
+      expect(shown).to include("pu:[REDACTED]@proxy:3128")
+    end
+    expect(request.inspect).to include('url="https://user:[REDACTED]@example.com/x"')
+    expect(session.inspect).to include('base_url="https://[REDACTED]@example.com/"')
+    expect(request.headers["Authorization"]).to eq("Bearer s3cret")
+  end
 end
