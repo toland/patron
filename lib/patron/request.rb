@@ -11,12 +11,12 @@ module Patron
   class Request
     ATTRIBUTES = %i[
       action url headers timeout connect_timeout dns_cache_timeout max_redirects
-      username password auth_type proxy proxy_type insecure cacert
+      username password auth_type proxy proxy_type insecure cert_bundle_path
       ssl_version http_version ssl_cert ssl_cert_type ssl_key ssl_key_password
       ignore_content_length buffer_size download_byte_limit progress_callback
       automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
-      upload_data file_name multipart read_timeout capath ssl_verify_hostname ssl_cert_blob ssl_key_blob
-      cacert_blob
+      upload_data file_name multipart read_timeout cert_directory_path verify_hostname client_cert client_key
+      cert_bundle
     ].freeze
 
     # Any HTTP token works as a verb; the ones libcurl does not know natively are sent as custom requests
@@ -24,10 +24,10 @@ module Patron
 
     # Attributes without validation of their own
     attr_accessor :url, :username, :password, :file_name, :proxy, :proxy_type, :insecure, :dns_cache_timeout,
-                  :ignore_content_length, :multipart, :cacert, :ssl_version, :http_version,
+                  :ignore_content_length, :multipart, :cert_bundle_path, :ssl_version, :http_version,
                   :automatic_content_encoding, :force_ipv4, :download_byte_limit, :low_speed_time,
                   :low_speed_limit, :progress_callback, :ssl_cert, :ssl_cert_type, :ssl_key, :ssl_key_password,
-                  :capath, :ssl_verify_hostname, :ssl_cert_blob, :ssl_key_blob, :cacert_blob
+                  :cert_directory_path, :verify_hostname, :client_cert, :client_key, :cert_bundle
 
     attr_reader :action, :headers, :timeout, :connect_timeout, :max_redirects, :auth_type, :buffer_size, :upload_data,
                 :read_timeout
@@ -37,6 +37,7 @@ module Patron
     #
     # @param attributes [Hash] attribute values by name
     def initialize(**attributes)
+      attributes = Compat.rename_options(attributes)
       @action = :get
       @headers = {}
       @timeout = 0.0
@@ -149,7 +150,7 @@ module Patron
     def to_h = ATTRIBUTES.to_h { |name| [name, public_send(name)] }
 
     # Secrets are left out, so that a Request in a log or an exception message does not give them away
-    SECRET_ATTRIBUTES = %i[password ssl_key_password ssl_key_blob].freeze
+    SECRET_ATTRIBUTES = %i[password ssl_key_password client_key].freeze
 
     # @return [String] the attributes that are set, with the secrets among them redacted
     def inspect

@@ -5,8 +5,18 @@
 # once. Everything about this lives here on purpose, bar the one line in Session#request: to drop
 # it in 1.1, delete this file, its require in session.rb, that line and spec/compat_spec.rb.
 # See https://github.com/toland/patron/issues/209
+#
+# The old names of renamed attributes (RENAMED_ATTRIBUTES) live here too, and outlive the
+# positional forms: they keep working as Session and Request readers and writers, as keywords
+# to Session.new and Request.new and as request options, and each warns once
 module Patron
   module Compat
+    # The old name of each renamed attribute, with its new one
+    RENAMED_ATTRIBUTES = { cacert: :cert_bundle_path }.freeze
+
+    PATRON_LIB = "#{__dir__}/".freeze
+    private_constant :PATRON_LIB
+
     # Kept per Ractor since a non-main Ractor may not touch module state, so each Ractor warns once
     def self.warned = Ractor.current[:patron_compat_warned] ||= {}
 
@@ -15,6 +25,42 @@ module Patron
       return if warned[form]
       warned[form] = true
       warn "Patron: #{form} is deprecated and will be removed in Patron 1.1, use #{replacement} instead (https://github.com/toland/patron/issues/209)", uplevel: uplevel
+    end
+
+    # A renamed attribute is reached through Session and Request from several places, so the warning
+    # names the first frame outside of Patron rather than a fixed number of frames up
+    def self.renamed(old_name)
+      new_name = RENAMED_ATTRIBUTES.fetch(old_name)
+      return new_name if warned[old_name]
+      warned[old_name] = true
+      uplevel = caller_locations(0).index { |location| !location.path.start_with?(PATRON_LIB) }
+      warn "Patron: #{old_name} is deprecated, use #{new_name} instead", uplevel: uplevel || 0
+      new_name
+    end
+
+    # @return [Hash] the options with renamed attributes given under their new names
+    # @raise [ArgumentError] when an attribute is given under both its names
+    def self.rename_options(options)
+      return options unless RENAMED_ATTRIBUTES.any? { |old_name, _| options.key?(old_name) }
+
+      options.each_with_object({}) do |(name, value), renamed|
+        name = renamed(name) if RENAMED_ATTRIBUTES.key?(name)
+        raise ArgumentError, "#{name} is given twice, once under its old name" if renamed.key?(name)
+        renamed[name] = value
+      end
+    end
+
+    # The readers and writers under the old names
+    module RenamedAttributes
+      RENAMED_ATTRIBUTES.each do |old_name, new_name|
+        # Not define_method, whose block would keep a non-main Ractor from calling these
+        module_eval <<~RUBY, __FILE__, __LINE__ + 1
+          def #{old_name} = public_send(Compat.renamed(:#{old_name}))
+          def #{old_name}=(value)
+            public_send(:"\#{Compat.renamed(:#{old_name})}=", value)
+          end
+        RUBY
+      end
     end
 
     # Session.new(hash). The request(action, url, headers, options_hash) form is handled in
@@ -53,5 +99,7 @@ module Patron
   end
 
   Session.prepend(Compat::SessionArguments)
+  Session.include(Compat::RenamedAttributes)
+  Request.include(Compat::RenamedAttributes)
   Response.singleton_class.prepend(Compat::ResponseArguments)
 end

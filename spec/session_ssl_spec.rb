@@ -3,6 +3,7 @@
 require 'fileutils'
 require 'tmpdir'
 require 'openssl'
+require 'stringio'
 
 describe Patron::Session, :session do
 
@@ -268,43 +269,43 @@ describe Patron::Session, :session do
 
   it "should work when insecure mode is off but certificate is supplied" do
     @session.insecure = nil
-    @session.cacert = File.join(__dir__, 'support', 'certs', 'cacert.pem')
+    @session.cert_bundle_path = File.join(__dir__, 'support', 'certs', 'cacert.pem')
     response = @session.get("/test")
     body = readback(response.body)
     expect(body.request_method).to be == "GET"
   end
 
-  it "accepts a certificate for another host name with ssl_verify_hostname false, still checking the CA" do
+  it "accepts a certificate for another host name with verify_hostname false, still checking the CA" do
     @session.insecure = nil
     @session.base_url = "https://127.0.0.1:#{HTTPS_PORT}"
     expect { @session.get("/test") }.to raise_error(Patron::Error)
 
-    @session.ssl_verify_hostname = false
+    @session.verify_hostname = false
     expect { @session.get("/test") }.to raise_error(Patron::Error) # no CA to verify against
 
-    @session.cacert = File.join(__dir__, 'support', 'certs', 'cacert.pem')
+    @session.cert_bundle_path = File.join(__dir__, 'support', 'certs', 'cacert.pem')
     expect(@session.get("/test").status).to eq(200)
 
-    @session.ssl_verify_hostname = nil
+    @session.verify_hostname = nil
     expect { @session.get("/test") }.to raise_error(Patron::Error, /127\.0\.0\.1/)
   end
 
-  it "verifies against a directory of CA certificates given as capath" do
+  it "verifies against a directory of CA certificates given as cert_directory_path" do
     cert = OpenSSL::X509::Certificate.new(File.read(File.join(__dir__, 'support', 'certs', 'cacert.pem')))
     File.write(File.join(@tmpdir, format('%08x.0', cert.subject.hash)), cert.to_pem)
     @session.insecure = nil
-    @session.capath = @tmpdir
+    @session.cert_directory_path = @tmpdir
 
     expect(@session.get("/test").status).to eq(200)
   end
 
-  it "verifies against CA certificates given in memory as cacert_blob" do
+  it "verifies against CA certificates given in memory as cert_bundle" do
     @session.insecure = nil
-    @session.cacert_blob = File.read(File.join(__dir__, 'support', 'certs', 'cacert.pem'))
+    @session.cert_bundle = File.read(File.join(__dir__, 'support', 'certs', 'cacert.pem'))
     expect(@session.get("/test").status).to eq(200)
 
     other_ca = File.read(File.join(__dir__, 'support', 'certs', 'client_ca.pem'))
-    expect { @session.request(:get, "/test", {}, cacert_blob: other_ca) }.to raise_error(Patron::Error)
+    expect { @session.request(:get, "/test", {}, cert_bundle: other_ca) }.to raise_error(Patron::Error)
   end
 
   it "hands over the certificates the server presents, unverified, without sending a request" do
@@ -325,19 +326,19 @@ describe Patron::Session, :session do
     before { @session.insecure = nil }
 
     it "clears the CA file, directory and blob when a store is assigned" do
-      @session.cacert = ca_file
-      @session.capath = @tmpdir
-      @session.cacert_blob = File.read(ca_file)
+      @session.cert_bundle_path = ca_file
+      @session.cert_directory_path = @tmpdir
+      @session.cert_bundle = File.read(ca_file)
 
       @session.cert_store = store
 
-      expect([@session.cacert, @session.capath, @session.cacert_blob]).to eq([nil, nil, nil])
+      expect([@session.cert_bundle_path, @session.cert_directory_path, @session.cert_bundle]).to eq([nil, nil, nil])
       expect(@session.cert_store).to equal(store)
       expect(@session.get("/test").status).to eq(200)
     end
 
     it "clears the store when a CA file, directory or blob is assigned" do
-      { cacert: ca_file, capath: @tmpdir, cacert_blob: File.read(ca_file) }.each do |writer, value|
+      { cert_bundle_path: ca_file, cert_directory_path: @tmpdir, cert_bundle: File.read(ca_file) }.each do |writer, value|
         @session.cert_store = store
         @session.public_send(:"#{writer}=", value)
 
@@ -347,40 +348,93 @@ describe Patron::Session, :session do
     end
 
     it "does not clear anything when nil is assigned" do
-      @session.cacert = ca_file
+      @session.cert_bundle_path = ca_file
       @session.cert_store = nil
-      expect(@session.cacert).to eq(ca_file)
+      expect(@session.cert_bundle_path).to eq(ca_file)
 
       @session.cert_store = store
-      @session.cacert = nil
+      @session.cert_bundle_path = nil
       expect(@session.cert_store).to equal(store)
     end
 
     it "keeps the CA file and directory together, as libcurl does" do
-      @session.cacert = ca_file
-      @session.capath = @tmpdir
-      expect([@session.cacert, @session.capath]).to eq([ca_file, @tmpdir])
+      @session.cert_bundle_path = ca_file
+      @session.cert_directory_path = @tmpdir
+      expect([@session.cert_bundle_path, @session.cert_directory_path]).to eq([ca_file, @tmpdir])
     end
 
-    it "takes only a store as cert_store, and no store as cacert" do
-      expect { @session.cert_store = ca_file }.to raise_error(TypeError, /cacert=/)
-      expect { @session.cacert = store }.to raise_error(TypeError, /cert_store=/)
-      expect { @session.capath = store }.to raise_error(TypeError, /cert_store=/)
+    it "takes only a store as cert_store, and no store as cert_bundle_path" do
+      expect { @session.cert_store = ca_file }.to raise_error(TypeError, /cert_bundle_path=/)
+      expect { @session.cert_bundle_path = store }.to raise_error(TypeError, /cert_store=/)
+      expect { @session.cert_directory_path = store }.to raise_error(TypeError, /cert_store=/)
     end
 
     it "refuses both ways at once in Session.new and in a request" do
-      expect { Patron::Session.new(cacert: ca_file, cert_store: store) }.to raise_error(ArgumentError, /either/)
-      expect { @session.request(:get, "/test", {}, cacert: ca_file, cert_store: store) }.to raise_error(ArgumentError, /either/)
+      expect { Patron::Session.new(cert_bundle_path: ca_file, cert_store: store) }.to raise_error(ArgumentError, /either/)
+      expect { @session.request(:get, "/test", {}, cert_bundle_path: ca_file, cert_store: store) }.to raise_error(ArgumentError, /either/)
     end
 
     it "lets a request's own way replace the Session's other way" do
-      @session.cacert = other_ca
+      @session.cert_bundle_path = other_ca
       expect { @session.get("/test") }.to raise_error(Patron::Error)
       expect(@session.request(:get, "/test", {}, cert_store: store).status).to eq(200)
 
       @session.cert_store = OpenSSL::X509::Store.new
       expect { @session.get("/test") }.to raise_error(Patron::CertificateVerificationError)
-      expect(@session.request(:get, "/test", {}, cacert: ca_file).status).to eq(200)
+      expect(@session.request(:get, "/test", {}, cert_bundle_path: ca_file).status).to eq(200)
+    end
+
+    describe "under cacert, the name cert_bundle_path had in Patron 1.1" do
+      before { Ractor.current[:patron_compat_warned] = nil }
+
+      def warnings
+        original = $stderr
+        $stderr = StringIO.new
+        yield
+        $stderr.string
+      ensure
+        $stderr = original
+      end
+
+      it "reads and writes cert_bundle_path, warning once and naming the caller" do
+        output = warnings do
+          @session.cacert = ca_file
+          expect(@session.cacert).to eq(ca_file)
+          expect(@session.cert_bundle_path).to eq(ca_file)
+        end
+        expect(output.scan("cacert is deprecated, use cert_bundle_path instead").size).to eq(1)
+        expect(output).to include("session_ssl_spec.rb")
+        expect(@session.get("/test").status).to eq(200)
+      end
+
+      it "is taken by Session.new, Request.new and a request, and warns once" do
+        output = warnings do
+          expect(Patron::Session.new(cacert: ca_file).cert_bundle_path).to eq(ca_file)
+          expect(Patron::Request.new(cacert: ca_file).cert_bundle_path).to eq(ca_file)
+          expect(Patron::Request.new.tap { |r| r.cacert = ca_file }.cacert).to eq(ca_file)
+          @session.cert_bundle_path = other_ca
+          expect(@session.request(:get, "/test", {}, cacert: ca_file).status).to eq(200)
+          expect(@session.get_stream("/test", cacert: ca_file) { |stream| stream.drain! }.status).to eq(200)
+        end
+        expect(output.scan("cacert is deprecated").size).to eq(1)
+      end
+
+      it "takes part in the two ways to trust CAs" do
+        warnings do
+          @session.cert_store = OpenSSL::X509::Store.new
+          @session.cacert = ca_file
+          expect(@session.cert_store).to be_nil
+          expect { @session.cacert = store }.to raise_error(TypeError, /cert_bundle_path takes/)
+
+          expect { Patron::Session.new(cacert: ca_file, cert_store: store) }.to raise_error(ArgumentError, /either/)
+          expect { @session.request(:get, "/test", {}, cacert: ca_file, cert_store: store) }
+            .to raise_error(ArgumentError, /either/)
+          expect { Patron::Session.new(cacert: ca_file, cert_bundle_path: ca_file) }.to raise_error(ArgumentError, /twice/)
+
+          @session.cert_store = OpenSSL::X509::Store.new
+          expect(@session.request(:get, "/test", {}, cacert: ca_file).status).to eq(200)
+        end
+      end
     end
 
     it "raises CertificateVerificationError from a store that refuses the server, sending nothing" do
@@ -489,7 +543,7 @@ describe Patron::Session, :session do
     before(:each) do
       @session.base_url = "https://localhost:#{MTLS_PORT}"
       @session.insecure = false
-      @session.cacert = File.join(certs, 'cacert.pem')
+      @session.cert_bundle_path = File.join(certs, 'cacert.pem')
     end
 
     it "presents a PKCS#12 client certificate" do
@@ -518,7 +572,7 @@ describe Patron::Session, :session do
     end
 
     it "accepts Pathnames for the certificate and key and a Symbol for the type" do
-      @session.cacert = Pathname(certs).join('cacert.pem')
+      @session.cert_bundle_path = Pathname(certs).join('cacert.pem')
       @session.ssl_cert = Pathname(certs).join('client_cert.pem')
       @session.ssl_cert_type = :PEM
       @session.ssl_key = Pathname(certs).join('client_key.pem')
@@ -563,16 +617,16 @@ describe Patron::Session, :session do
     end
 
     it "presents a certificate and key given as blobs instead of paths" do
-      @session.ssl_cert_blob = File.read(File.join(certs, 'client_cert.pem'))
+      @session.client_cert = File.read(File.join(certs, 'client_cert.pem'))
       @session.ssl_cert_type = 'PEM'
-      @session.ssl_key_blob = File.read(File.join(certs, 'client_key.pem'))
+      @session.client_key = File.read(File.join(certs, 'client_key.pem'))
       @session.ssl_key_password = 'patron'
       expect(@session.get("/peercert").body).to include('CN=patron-test-client')
     end
 
     it "presents a PKCS#12 blob" do
       response = @session.request(:get, "/peercert", {},
-        ssl_cert_blob: File.binread(File.join(certs, 'client.p12')), ssl_cert_type: 'P12', ssl_key_password: 'patron')
+        client_cert: File.binread(File.join(certs, 'client.p12')), ssl_cert_type: 'P12', ssl_key_password: 'patron')
       expect(response.body).to include('CN=patron-test-client')
     end
 

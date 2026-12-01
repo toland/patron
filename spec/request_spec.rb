@@ -133,10 +133,10 @@ describe Patron::Request, :unit do
 
   it "redacts the password, the key password and the client key in #inspect" do
     request = Patron::Request.new(url: "http://example.com", password: "hunter2", ssl_key_password: "k3y",
-                                  ssl_key_blob: "-----BEGIN PRIVATE KEY-----")
+                                  client_key: "-----BEGIN PRIVATE KEY-----")
     expect(request.inspect).to include('url="http://example.com"')
     expect(request.inspect).not_to include("hunter2", "k3y", "BEGIN PRIVATE KEY")
-    expect(Patron::Session.new(password: "hunter2", ssl_key_blob: "-----BEGIN PRIVATE KEY-----").inspect)
+    expect(Patron::Session.new(password: "hunter2", client_key: "-----BEGIN PRIVATE KEY-----").inspect)
       .not_to include("hunter2", "BEGIN PRIVATE KEY")
   end
 end

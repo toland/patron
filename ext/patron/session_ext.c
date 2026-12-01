@@ -84,10 +84,10 @@ static VALUE hHTTPVersions;
   X(dns_cache_timeout) X(low_speed_time) X(low_speed_limit) X(max_redirects) \
   X(proxy) X(proxy_type) X(credentials) X(auth_type) X(ignore_content_length) \
   X(insecure) X(ssl_version) X(http_version) X(ssl_cert) X(ssl_cert_type) \
-  X(ssl_key) X(ssl_key_password) X(cacert) X(buffer_size) X(download_byte_limit) \
+  X(ssl_key) X(ssl_key_password) X(cert_bundle_path) X(buffer_size) X(download_byte_limit) \
   X(progress_callback) X(automatic_content_encoding) X(force_ipv4) \
-  X(upload_data) X(file_name) X(multipart) X(read_timeout) X(ssl_verify_hostname) \
-  X(capath) X(ssl_cert_blob) X(ssl_key_blob) X(cacert_blob)
+  X(upload_data) X(file_name) X(multipart) X(read_timeout) X(verify_hostname) \
+  X(cert_directory_path) X(client_cert) X(client_key) X(cert_bundle)
 
 #define DECLARE_ID(name) static ID id_##name;
 REQUEST_ATTRIBUTES(DECLARE_ID)
@@ -1177,7 +1177,7 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
   }
 
   /* Only an explicit false: nil is the default, which verifies the name */
-  if (request_attr(request, id_ssl_verify_hostname) == Qfalse) {
+  if (request_attr(request, id_verify_hostname) == Qfalse) {
     setopt_or_raise(easy, CURLOPT_SSL_VERIFYHOST, 0L);
   }
 
@@ -1203,19 +1203,19 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
   value = request_attr(request, id_ssl_key_password);
   if (RTEST(value)) set_string_option(s, CURLOPT_KEYPASSWD, value, 0);
 
-  value = request_attr(request, id_ssl_cert_blob);
+  value = request_attr(request, id_client_cert);
   if (RTEST(value)) set_blob_option(s, CURLOPT_SSLCERT_BLOB, value);
 
-  value = request_attr(request, id_ssl_key_blob);
+  value = request_attr(request, id_client_key);
   if (RTEST(value)) set_blob_option(s, CURLOPT_SSLKEY_BLOB, value);
 
-  value = request_attr(request, id_cacert);
+  value = request_attr(request, id_cert_bundle_path);
   if (RTEST(value)) set_string_option(s, CURLOPT_CAINFO, value, 1);
 
-  value = request_attr(request, id_capath);
+  value = request_attr(request, id_cert_directory_path);
   if (RTEST(value)) set_string_option(s, CURLOPT_CAPATH, value, 1);
 
-  value = request_attr(request, id_cacert_blob);
+  value = request_attr(request, id_cert_bundle);
   if (RTEST(value)) set_blob_option(s, CURLOPT_CAINFO_BLOB, value);
 
   value = request_attr(request, id_buffer_size);

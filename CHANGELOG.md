@@ -1,17 +1,20 @@
 ### Unreleased
 
-* `Session#ssl_verify_hostname = false` accepts a server certificate issued for another host name while
+* `Session#cacert` is `cert_bundle_path` now, the path to a PEM bundle of CA certificates. `cacert` still
+  works - as a Session or Request attribute, a `Session.new` keyword and a request option - and warns once
+* `Session#verify_hostname = false` accepts a server certificate issued for another host name while
   still verifying its CA (libcurl's `CURLOPT_SSL_VERIFYHOST`)
-* `Session#capath`, a directory of CA certificates (`CURLOPT_CAPATH`)
-* `Session#cacert_blob`, the CA certificates themselves rather than a file of them (`CURLOPT_CAINFO_BLOB`)
+* `Session#cert_directory_path`, a directory of CA certificates (`CURLOPT_CAPATH`)
+* `Session#cert_bundle`, the CA certificates themselves rather than a file of them (`CURLOPT_CAINFO_BLOB`)
 * `Session#cert_store`, an `OpenSSL::X509::Store` to verify servers with, for when there are no CA files
   to give. The store verifies the certificates the server presents in a handshake of its own before the
   first request to a host, and libcurl then trusts only the CA the store vouched for them with; a store
   that refuses raises `Patron::CertificateVerificationError` before anything is sent. `cert_store` and
-  `cacert`/`capath`/`cacert_blob` are the two ways to name the CAs to trust, and assigning one clears the other
+  `cert_bundle_path`/`cert_directory_path`/`cert_bundle` are the two ways to name the CAs to trust, and
+  assigning one clears the other
 * `Session#peer_certificates(url)` returns the certificates a server presents in the TLS handshake,
   unverified, without sending a request (`CURLOPT_CONNECT_ONLY` with `CURLOPT_CERTINFO`)
-* `Session#ssl_cert_blob` and `#ssl_key_blob` take the client certificate and key themselves instead of
+* `Session#client_cert` and `#client_key` take the client certificate and key themselves instead of
   paths to them (`CURLOPT_SSLCERT_BLOB`, `CURLOPT_SSLKEY_BLOB`)
 * `read_timeout` bounds the wait for the server only. Its clock starts once the connection (and TLS
   handshake) is up, so connecting is bounded by `connect_timeout` alone, and a request body being sent

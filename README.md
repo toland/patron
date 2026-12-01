@@ -137,15 +137,16 @@ This depends on the TLS library libcurl is built against: with GnuTLS these surf
 Client certificates are tested with the OpenSSL and LibreSSL backends - libcurl's Secure Transport backend
 can't load a PEM certificate from a file at all.
 
-The certificate and key can also be given as they are, with no file on disk, if libcurl's TLS
-backend supports that (OpenSSL does):
+`ssl_cert` and `ssl_key` are paths to files. The certificate and key can also be given as they are,
+with no file on disk, as `client_cert` and `client_key` - the PEM text itself (or the PKCS#12 bytes,
+with `ssl_cert_type = "P12"`) - if libcurl's TLS backend supports that (OpenSSL does):
 
 ```ruby
-sess.ssl_cert_blob = File.read("/path/to/client.pem")
-sess.ssl_key_blob = File.read("/path/to/client_key.pem")
+sess.client_cert = File.read("/path/to/client.pem")
+sess.client_key = File.read("/path/to/client_key.pem")
 ```
 
-`ssl_verify_hostname = false` accepts a certificate issued for another host name while still checking
+`verify_hostname = false` accepts a certificate issued for another host name while still checking
 who signed it.
 
 ### Trusting your own CAs
@@ -153,21 +154,22 @@ who signed it.
 There are two ways to tell a Session which CAs to trust, and they exclude each other: assigning one
 clears the other, and giving both to `Session.new` or to one request raises `ArgumentError`.
 
-The first is what libcurl takes natively, and the one to use: `cacert` is a PEM bundle, `capath` a
-directory of hashed certificates (as `openssl rehash` leaves it), `cacert_blob` the PEM text itself.
-`cacert` and `capath` can go together.
+The first is what libcurl takes natively, and the one to use: `cert_bundle_path` is the path to a PEM
+bundle, `cert_directory_path` the path to a directory of hashed certificates (as `openssl rehash`
+leaves it), `cert_bundle` the PEM text itself. `cert_bundle_path` and `cert_directory_path` can go
+together. `cert_bundle_path` was called `cacert` in Patron 1.1, which still works but warns.
 
 ```ruby
-sess.cacert = "/etc/ssl/private-ca.pem"
-sess.capath = "/etc/ssl/private-cas"
-sess.cacert_blob = ENV.fetch("PRIVATE_CA_PEM")
+sess.cert_bundle_path = "/etc/ssl/private-ca.pem"
+sess.cert_directory_path = "/etc/ssl/private-cas"
+sess.cert_bundle = ENV.fetch("PRIVATE_CA_PEM")
 ```
 
 The second is `cert_store`, an `OpenSSL::X509::Store`, for when that is all you have:
 
 ```ruby
-sess.cert_store = store # cacert, capath and cacert_blob are nil now
-sess.cacert = "/etc/ssl/private-ca.pem" # and cert_store is nil again
+sess.cert_store = store # cert_bundle_path, cert_directory_path and cert_bundle are nil now
+sess.cert_bundle_path = "/etc/ssl/private-ca.pem" # and cert_store is nil again
 ```
 
 It costs more, because libcurl can't take a store, and Ruby can't list what a store holds (a store
