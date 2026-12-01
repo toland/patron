@@ -15,7 +15,7 @@ module Patron
       ssl_version http_version ssl_cert ssl_cert_type ssl_key ssl_key_password
       ignore_content_length buffer_size download_byte_limit progress_callback
       automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
-      upload_data file_name multipart read_timeout
+      upload_data file_name multipart read_timeout capath ssl_verify_hostname ssl_cert_blob ssl_key_blob
     ].freeze
 
     # Any HTTP token works as a verb; the ones libcurl does not know natively are sent as custom requests
@@ -25,7 +25,8 @@ module Patron
     attr_accessor :url, :username, :password, :file_name, :proxy, :proxy_type, :insecure, :dns_cache_timeout,
                   :ignore_content_length, :multipart, :cacert, :ssl_version, :http_version,
                   :automatic_content_encoding, :force_ipv4, :download_byte_limit, :low_speed_time,
-                  :low_speed_limit, :progress_callback, :ssl_cert, :ssl_cert_type, :ssl_key, :ssl_key_password
+                  :low_speed_limit, :progress_callback, :ssl_cert, :ssl_cert_type, :ssl_key, :ssl_key_password,
+                  :capath, :ssl_verify_hostname, :ssl_cert_blob, :ssl_key_blob
 
     attr_reader :action, :headers, :timeout, :connect_timeout, :max_redirects, :auth_type, :buffer_size, :upload_data,
                 :read_timeout

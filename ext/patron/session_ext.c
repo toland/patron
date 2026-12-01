@@ -86,7 +86,8 @@ static VALUE hHTTPVersions;
   X(insecure) X(ssl_version) X(http_version) X(ssl_cert) X(ssl_cert_type) \
   X(ssl_key) X(ssl_key_password) X(cacert) X(buffer_size) X(download_byte_limit) \
   X(progress_callback) X(automatic_content_encoding) X(force_ipv4) \
-  X(upload_data) X(file_name) X(multipart) X(read_timeout)
+  X(upload_data) X(file_name) X(multipart) X(read_timeout) X(ssl_verify_hostname) \
+  X(capath) X(ssl_cert_blob) X(ssl_key_blob)
 
 #define DECLARE_ID(name) static ID id_##name;
 REQUEST_ATTRIBUTES(DECLARE_ID)
@@ -140,6 +141,7 @@ struct patron_session {
   long read_limit;                    /* length read_buf may grow to, -1 for unbounded */
   double read_timeout;                /* seconds allowed between two deliveries, 0 for none */
   double last_activity;               /* monotonic seconds of the last delivery */
+  curl_off_t last_ulnow;              /* request body bytes sent as of the last progress call */
   VALUE read_buf;                     /* the caller's String, set only during transfer_read */
   VALUE owner;                        /* the Fiber that started the transfer */
   VALUE owner_thread;                 /* and its Thread */
@@ -564,6 +566,13 @@ static int xferinfo_cb(void *userdata, curl_off_t dltotal, curl_off_t dlnow, cur
   struct patron_session *s = userdata;
 
   if (s->interrupt) return 1;
+
+  /* Sending the request body is progress too: a large upload must not run into read_timeout,
+   * which bounds the wait for the server. A body sent again after a 307 starts over from 0. */
+  if (ulnow != s->last_ulnow) {
+    s->last_ulnow = ulnow;
+    s->last_activity = monotonic_now();
+  }
 
   if (s->download_byte_limit > 0 && (dltotal > s->download_byte_limit || dlnow > s->download_byte_limit)) {
     s->interrupt = INTERRUPT_DOWNLOAD_OVERFLOW;
@@ -1006,6 +1015,18 @@ static void set_string_option(struct patron_session *s, CURLoption option, VALUE
   setopt_or_raise(s->easy, option, StringValueCStr(str));
 }
 
+/* CURL_BLOB_COPY: libcurl keeps its own copy, so the String may go away or change after this */
+static void set_blob_option(struct patron_session *s, CURLoption option, VALUE value) {
+  struct curl_blob blob;
+  VALUE str = rb_obj_as_string(value);
+
+  blob.data = RSTRING_PTR(str);
+  blob.len = (size_t)RSTRING_LEN(str);
+  blob.flags = CURL_BLOB_COPY;
+  setopt_or_raise(s->easy, option, &blob);
+  RB_GC_GUARD(str);
+}
+
 static void set_options_from_request(struct patron_session *s, VALUE request) {
   VALUE self = s->self;
   CURL *easy;
@@ -1141,6 +1162,11 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
     setopt_or_raise(easy, CURLOPT_SSL_VERIFYHOST, 0L);
   }
 
+  /* Only an explicit false: nil is the default, which verifies the name */
+  if (request_attr(request, id_ssl_verify_hostname) == Qfalse) {
+    setopt_or_raise(easy, CURLOPT_SSL_VERIFYHOST, 0L);
+  }
+
   value = request_attr(request, id_ssl_version);
   if (RTEST(value)) {
     setopt_or_raise(easy, CURLOPT_SSLVERSION, lookup_version(hSSLVersions, value, eUnsupportedSSLVersion, "SSL version"));
@@ -1163,8 +1189,17 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
   value = request_attr(request, id_ssl_key_password);
   if (RTEST(value)) set_string_option(s, CURLOPT_KEYPASSWD, value, 0);
 
+  value = request_attr(request, id_ssl_cert_blob);
+  if (RTEST(value)) set_blob_option(s, CURLOPT_SSLCERT_BLOB, value);
+
+  value = request_attr(request, id_ssl_key_blob);
+  if (RTEST(value)) set_blob_option(s, CURLOPT_SSLKEY_BLOB, value);
+
   value = request_attr(request, id_cacert);
   if (RTEST(value)) set_string_option(s, CURLOPT_CAINFO, value, 1);
+
+  value = request_attr(request, id_capath);
+  if (RTEST(value)) set_string_option(s, CURLOPT_CAPATH, value, 1);
 
   value = request_attr(request, id_buffer_size);
   if (RTEST(value)) setopt_or_raise(easy, CURLOPT_BUFFERSIZE, NUM2LONG(value));
@@ -1453,6 +1488,7 @@ static void begin_transfer(struct patron_session *s, VALUE request, int streamin
   s->done = 0;
   s->result = CURLE_OK;
   s->read_timed_out = 0;
+  s->last_ulnow = 0;
   s->redeliver_skip = 0;
   s->read_limit = -1;
   SESSION_WRITE(s, header_buf, rb_str_buf_new(HEADER_BUFFER_INITIAL_CAPACITY));

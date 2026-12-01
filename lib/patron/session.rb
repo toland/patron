@@ -82,6 +82,15 @@ module Patron
     # @return [String] path to the CA file used for certificate verification, or `nil` if CURL default is used
     attr_accessor :cacert
 
+    # @return [String, nil] path to a directory of CA certificates (named by their hashes, as `c_rehash`
+    #   or `openssl rehash` leave them) used for certificate verification, alongside #cacert
+    attr_accessor :capath
+
+    # @return [Boolean, nil] `false` to accept a server certificate issued for another host name, while
+    #   still checking that it was signed by a trusted CA. `nil` (the default) and `true` verify the name.
+    #   #insecure turns off both checks.
+    attr_accessor :ssl_verify_hostname
+
     # @return [String] path to the client SSL certificate file, or `nil` if no client certificate is used
     attr_accessor :ssl_cert
 
@@ -94,6 +103,15 @@ module Patron
 
     # @return [String] the password for the client SSL certificate private key
     attr_accessor :ssl_key_password
+
+    # @return [String, nil] the client SSL certificate itself rather than a path to it, in the format
+    #   #ssl_cert_type names. libcurl copies it, so nothing has to be written to disk. Needs a TLS
+    #   backend that supports it, such as OpenSSL
+    attr_accessor :ssl_cert_blob
+
+    # @return [String, nil] the private key for the client SSL certificate itself rather than a path
+    #   to it, PEM unless the key is bundled with the certificate. See #ssl_cert_blob
+    attr_accessor :ssl_key_blob
 
     # @return [Boolean] whether Content-Range and Content-Length headers should be ignored
     attr_accessor :ignore_content_length
@@ -488,7 +506,7 @@ module Patron
       automatic_content_encoding timeout connect_timeout dns_cache_timeout low_speed_time low_speed_limit
       force_ipv4 max_redirects username password proxy proxy_type auth_type insecure ssl_version http_version
       cacert ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
-      download_byte_limit progress_callback read_timeout
+      download_byte_limit progress_callback read_timeout capath ssl_verify_hostname ssl_cert_blob ssl_key_blob
     ].freeze
     private_constant :REQUEST_ATTRIBUTES_FROM_SESSION
 

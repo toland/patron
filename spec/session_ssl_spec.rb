@@ -2,6 +2,7 @@
 
 require 'fileutils'
 require 'tmpdir'
+require 'openssl'
 
 describe Patron::Session, :session do
 
@@ -273,6 +274,30 @@ describe Patron::Session, :session do
     expect(body.request_method).to be == "GET"
   end
 
+  it "accepts a certificate for another host name with ssl_verify_hostname false, still checking the CA" do
+    @session.insecure = nil
+    @session.base_url = "https://127.0.0.1:#{HTTPS_PORT}"
+    expect { @session.get("/test") }.to raise_error(Patron::Error)
+
+    @session.ssl_verify_hostname = false
+    expect { @session.get("/test") }.to raise_error(Patron::Error) # no CA to verify against
+
+    @session.cacert = File.join(__dir__, 'support', 'certs', 'cacert.pem')
+    expect(@session.get("/test").status).to eq(200)
+
+    @session.ssl_verify_hostname = nil
+    expect { @session.get("/test") }.to raise_error(Patron::Error, /127\.0\.0\.1/)
+  end
+
+  it "verifies against a directory of CA certificates given as capath" do
+    cert = OpenSSL::X509::Certificate.new(File.read(File.join(__dir__, 'support', 'certs', 'cacert.pem')))
+    File.write(File.join(@tmpdir, format('%08x.0', cert.subject.hash)), cert.to_pem)
+    @session.insecure = nil
+    @session.capath = @tmpdir
+
+    expect(@session.get("/test").status).to eq(200)
+  end
+
   it "should allow to specify insecure mode per-request" do
     @session.insecure = false
     expect {
@@ -418,6 +443,20 @@ describe Patron::Session, :session do
       @session.ssl_cert_type = 'P12'
       @session.ssl_key_password = 'patron'
       expect { @session.get("/peercert") }.to refused_by_server
+    end
+
+    it "presents a certificate and key given as blobs instead of paths" do
+      @session.ssl_cert_blob = File.read(File.join(certs, 'client_cert.pem'))
+      @session.ssl_cert_type = 'PEM'
+      @session.ssl_key_blob = File.read(File.join(certs, 'client_key.pem'))
+      @session.ssl_key_password = 'patron'
+      expect(@session.get("/peercert").body).to include('CN=patron-test-client')
+    end
+
+    it "presents a PKCS#12 blob" do
+      response = @session.request(:get, "/peercert", {},
+        ssl_cert_blob: File.binread(File.join(certs, 'client.p12')), ssl_cert_type: 'P12', ssl_key_password: 'patron')
+      expect(response.body).to include('CN=patron-test-client')
     end
 
     it "fails when no client certificate is presented" do
