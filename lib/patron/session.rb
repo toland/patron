@@ -351,13 +351,14 @@ module Patron
       @force_ipv4 ||= false
     end
 
-    # @return [String] with the password and the client key redacted, see Request#inspect
+    # @return [String] with the passwords, the client key, credential headers and the passwords in
+    #   URLs redacted, see Request#inspect
     def inspect
-      shown = (instance_variables - %i[@cas_by_store]).filter_map do |ivar|
+      shown = instance_variables.filter_map do |ivar|
         value = instance_variable_get(ivar)
         next if value.nil?
         name = ivar.to_s.delete_prefix("@").to_sym
-        "#{name}=#{Request::SECRET_ATTRIBUTES.include?(name) ? '[REDACTED]' : value.inspect}"
+        "#{name}=#{Request.inspect_attribute(name, value)}"
       end
       "#<#{self.class} #{shown.join(' ')}>"
     end

@@ -205,14 +205,39 @@ module Patron
 
     # Secrets are left out, so that a Request in a log or an exception message does not give them away
     SECRET_ATTRIBUTES = %i[password ssl_key_password client_key].freeze
+    # Headers whose values are credentials
+    SECRET_HEADERS = %w[authorization proxy-authorization cookie].freeze
+    # Attributes holding a URL that may carry a user name and password
+    URL_ATTRIBUTES = %i[url base_url proxy].freeze
+    REDACTED = '[REDACTED]'
+    private_constant :SECRET_HEADERS, :URL_ATTRIBUTES, :REDACTED
 
     # @return [String] the attributes that are set, with the secrets among them redacted
     def inspect
       shown = to_h.filter_map do |name, value|
         next if value.nil?
-        "#{name}=#{SECRET_ATTRIBUTES.include?(name) ? '[REDACTED]' : value.inspect}"
+        "#{name}=#{Request.inspect_attribute(name, value)}"
       end
       "#<#{self.class} #{shown.join(' ')}>"
+    end
+
+    # @api private
+    # @return [String] the value as #inspect shows it, the secrets in it redacted: secret attributes as
+    #   a whole, credential headers, and the password in a URL (or the user, when there is no password)
+    def self.inspect_attribute(name, value)
+      if SECRET_ATTRIBUTES.include?(name)
+        REDACTED
+      elsif name == :headers && value.is_a?(Hash)
+        value.to_h { |header, v| [header, SECRET_HEADERS.include?(header.to_s.downcase) ? REDACTED : v] }.inspect
+      elsif URL_ATTRIBUTES.include?(name) && value.is_a?(String)
+        value.sub(%r{\A((?:[a-z][a-z0-9+.-]*:)?//|(?![a-z][a-z0-9+.-]*://))([^/?#@\s]*)@}i) do
+          prefix, userinfo = $1, $2
+          user, password = userinfo.split(":", 2)
+          password ? "#{prefix}#{user}:#{REDACTED}@" : "#{prefix}#{REDACTED}@"
+        end.inspect
+      else
+        value.inspect
+      end
     end
 
     # @return [Boolean] whether the other request is configured identically

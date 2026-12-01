@@ -139,4 +139,20 @@ describe Patron::Request, :unit do
     expect(Patron::Session.new(password: "hunter2", client_key: "-----BEGIN PRIVATE KEY-----").inspect)
       .not_to include("hunter2", "BEGIN PRIVATE KEY")
   end
+
+  it "redacts credential headers and the passwords in URLs in #inspect" do
+    headers = { "Authorization" => "Bearer s3cret", "proxy-authorization" => "Basic cHc=", "Cookie" => "sid=abc",
+                "X-Other" => "shown" }
+    request = Patron::Request.new(url: "https://user:urlpw@example.com/x", proxy: "pu:proxypw@proxy:3128", headers: headers)
+    session = Patron::Session.new(base_url: "https://token@example.com/", proxy: "http://pu:proxypw@proxy:3128",
+                                  headers: headers)
+
+    [request.inspect, session.inspect, session.build_request(:get, "/x").inspect].each do |shown|
+      expect(shown).not_to include("s3cret", "cHc=", "sid=abc", "urlpw", "proxypw", "token")
+      expect(shown).to include('"X-Other" => "shown"', '"Authorization" => "[REDACTED]"', "pu:[REDACTED]@proxy:3128")
+    end
+    expect(request.inspect).to include('url="https://user:[REDACTED]@example.com/x"')
+    expect(session.inspect).to include('base_url="https://[REDACTED]@example.com/"')
+    expect(request.headers["Authorization"]).to eq("Bearer s3cret")
+  end
 end
