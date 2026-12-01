@@ -6,7 +6,8 @@ jobs:
   test:
     name: Specs - Ruby ${{ matrix.ruby }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # The specs take 90 seconds; the rest is brew on the macOS runner, which is the slow part
+    timeout-minutes: 12
     # macOS may not block a merge: GitHub's macOS runners on this plan are scarce and a job can sit
     # in the queue for hours or get cancelled waiting. The specs themselves are not flaky there -
     # when the job does run it passes - so a red macOS job means "look at the runner", not the code.
@@ -43,12 +44,22 @@ jobs:
         ruby-version: ${{ matrix.ruby }}
         bundler-cache: true
     - name: Run tests
+      timeout-minutes: 4
       run: bundle exec rake
+      env:
+        # A hang is the one failure mode a job timeout cannot report: the runner is killed and the
+        # log ends in the middle of an example with nothing in it to go on, which is the worst
+        # outcome for the hangs we get - the ones around fork and around waiting for a child. These
+        # make the specs kill themselves first and print every thread's backtrace on the way out
+        # (spec/support/watchdog.rb). A run takes about a minute and a half, and no single example
+        # here comes anywhere near 30 seconds
+        PATRON_SPEC_TIMEOUT: "180"
+        PATRON_EXAMPLE_TIMEOUT: "30"
 
   werror:
     name: Compile with -Werror on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 6
     # Becomes a required check once the C extension rewrite lands; the current C still
     # uses libcurl APIs that GCC flags as deprecated
     continue-on-error: true
@@ -72,7 +83,7 @@ jobs:
   old-libcurl:
     name: Specs - Debian bookworm (libcurl 7.88)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 8
     container: ruby:3.3-bookworm
     steps:
     - uses: actions/checkout@v7
@@ -81,12 +92,23 @@ jobs:
         apt-get update
         apt-get -y install libcurl4-openssl-dev
     - run: bundle install
-    - run: bundle exec rake
+    - name: Run tests
+      timeout-minutes: 4
+      run: bundle exec rake
+      env:
+        # A hang is the one failure mode a job timeout cannot report: the runner is killed and the
+        # log ends in the middle of an example with nothing in it to go on, which is the worst
+        # outcome for the hangs we get - the ones around fork and around waiting for a child. These
+        # make the specs kill themselves first and print every thread's backtrace on the way out
+        # (spec/support/watchdog.rb). A run takes about a minute and a half, and no single example
+        # here comes anywhere near 30 seconds
+        PATRON_SPEC_TIMEOUT: "180"
+        PATRON_EXAMPLE_TIMEOUT: "30"
 
   alpine:
     name: Specs - Alpine (musl), Ruby 4.0
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 8
     # musl and Alpine's libcurl packaging break native gems more often than anything else does,
     # so this follows the newest Alpine and the newest Ruby rather than pinning either
     container: ruby:4.0-alpine
@@ -95,7 +117,18 @@ jobs:
     - name: Install build tools and libcurl
       run: apk add --no-cache build-base curl-dev git
     - run: bundle install
-    - run: bundle exec rake
+    - name: Run tests
+      timeout-minutes: 4
+      run: bundle exec rake
+      env:
+        # A hang is the one failure mode a job timeout cannot report: the runner is killed and the
+        # log ends in the middle of an example with nothing in it to go on, which is the worst
+        # outcome for the hangs we get - the ones around fork and around waiting for a child. These
+        # make the specs kill themselves first and print every thread's backtrace on the way out
+        # (spec/support/watchdog.rb). A run takes about a minute and a half, and no single example
+        # here comes anywhere near 30 seconds
+        PATRON_SPEC_TIMEOUT: "180"
+        PATRON_EXAMPLE_TIMEOUT: "30"
     - name: Build and install the gem
       run: |
         gem build patron.gemspec
@@ -105,7 +138,7 @@ jobs:
   gc-stress:
     name: Specs under GC stress and compaction
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
     - name: Install libcurl
@@ -117,16 +150,19 @@ jobs:
         ruby-version: "3.4"
         bundler-cache: true
     - name: Run tests
+      timeout-minutes: 10
       run: bundle exec rake
       env:
         PATRON_GC_STRESS: "1"
+        # GC stress makes every example slow, so this catches a stuck run and budgets nothing
+        PATRON_SPEC_TIMEOUT: "540"
 
   # No AddressSanitizer job: an LD_PRELOADed libasan under an uninstrumented Ruby dies in
   # ASan's own allocator when Ruby's GC unmaps heap pages, before a single spec runs
 
   valgrind:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     name: Specs under valgrind memcheck
     steps:
     - uses: actions/checkout@v7
@@ -144,6 +180,11 @@ jobs:
       env:
         PATRON_CFLAGS: "-g -O1"
     - name: Run the specs under memcheck
+      timeout-minutes: 10
+      env:
+        # Same as GC stress: a hang limit. 99 is also valgrind's --error-exitcode, and here the
+        # two mean the same thing - the specs got no chance to say anything
+        PATRON_SPEC_TIMEOUT: "540"
       # The ruby process itself is under valgrind (bundle exec only sets up the environment).
       # Specs tagged :timing assert on wall-clock windows that valgrind's slowdown breaks.
       # Specs tagged :fibers switch fiber stacks, which memcheck reports as invalid reads inside
@@ -157,7 +198,7 @@ jobs:
 
   malloc-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 8
     name: Specs with glibc malloc checking
     steps:
     - uses: actions/checkout@v7
@@ -173,15 +214,18 @@ jobs:
     - name: Run tests
       # glibc aborts on heap corruption and fills freed memory with 0xA5, so a use-after-free
       # shows up as garbage data rather than passing by luck
+      timeout-minutes: 4
       run: bundle exec rake
       env:
         MALLOC_CHECK_: "3"
         MALLOC_PERTURB_: "165"
+        PATRON_SPEC_TIMEOUT: "180"
+        PATRON_EXAMPLE_TIMEOUT: "30"
 
   gem:
     name: Build and install the gem, check docs
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 6
     steps:
     - uses: actions/checkout@v7
     - name: Install libcurl
