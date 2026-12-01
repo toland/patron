@@ -11,6 +11,28 @@ describe "Patron::Multi under concurrency", :session do
 
   def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
+  # The longest any other task on the reactor went without a turn while the block ran
+  def longest_tick_gap
+    gaps = []
+    Async do |task|
+      last = monotonic
+      ticker = task.async do
+        loop do
+          sleep 0.01
+          now = monotonic
+          gaps << now - last
+          last = now
+        end
+      end
+      yield task
+      # the gap that was still open when the work finished: on a starved reactor the ticker never
+      # got a turn to close it itself, which is exactly the case this has to measure
+      gaps << monotonic - last
+      ticker.stop
+    end
+    gaps.max
+  end
+
   def build_pool(size:)
     Patron::Pool.new(size: size, timeout: 10) do
       Patron::Session.new(base_url: base_url, timeout: 20, max_connection_age: 3600)
@@ -128,35 +150,34 @@ describe "Patron::Multi under concurrency", :session do
     end
 
     # The blocking fibers the stream blocks run in are the price of a block being able to do IO of
-    # its own, and this is the bill: whatever the block waits for, the reactor waits for too.
+    # its own, and this is the bill: whatever the block waits for, the reactor waits for too. What
+    # that costs is measured as the longest a reactor task went without a turn, and not as a tick
+    # count over the transfer - the drive loop parks in the Fiber scheduler between chunks like a
+    # good citizen, the reactor runs freely while it does, and on a slow runner those turns alone
+    # outnumber the ones a quick transfer loses.
     it "starves the reactor while a stream block waits, and does not when the waiting moves to a task", :timing do
       session = Patron::Session.new(base_url: base_url, timeout: 0, read_timeout: 20)
-      path = "/slow-chunks?count=4&size=8&delay=0.05"
-      starved_ticks = 0
-      handed_over_ticks = 0
+      path = "/slow-chunks?count=3&size=8&delay=0.05"
 
-      Async do |task|
-        ticker = task.async { loop { starved_ticks += 1; sleep 0.02 } }
+      starved = longest_tick_gap do
         pack = session.multi
-        pack.get_stream(path) { |stream| stream.each { sleep 0.1 } } # waiting inside the block
+        pack.get_stream(path) { |stream| stream.each { sleep 0.4 } } # waiting inside the block
         pack.join_all
-        ticker.stop
       end
 
-      Async do |task|
+      handed_over = longest_tick_gap do |task|
         chunks = Async::Queue.new # unbounded, so the enqueue inside the block never waits
-        ticker = task.async { loop { handed_over_ticks += 1; sleep 0.02 } }
-        consumer = task.async { sleep 0.1 while chunks.dequeue }
+        consumer = task.async { sleep 0.4 while chunks.dequeue }
         pack = session.multi
         pack.get_stream(path) { |stream| stream.each { |chunk| chunks.enqueue(chunk) } }
         pack.join_all
         chunks.enqueue(nil)
         consumer.wait
-        ticker.stop
       end
 
-      expect(starved_ticks).to be < 5
-      expect(handed_over_ticks).to be > starved_ticks
+      # the block's own sleep, a whole 0.4 s of it, during which nothing else on the thread ran
+      expect(starved).to be > 0.3
+      expect(handed_over).to be < starved / 2
     end
   end
 
