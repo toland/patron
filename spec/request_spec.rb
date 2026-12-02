@@ -90,6 +90,7 @@ describe Patron::Request, :unit do
   describe "upload_data" do
     it "form-encodes a Hash" do
       expect(Patron::Request.new(action: :post, upload_data: { a: 1, b: "x y" }).upload_data).to eq("a=1&b=x%20y")
+      expect(Patron::Request.new(action: :put, upload_data: { b: "x&y" }).upload_data).to eq("b=x%26y")
     end
 
     it "keeps a Hash as-is for multipart requests, whichever order the attributes come in" do
