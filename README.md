@@ -75,14 +75,20 @@ names it was handed. Only one header per name is kept, whatever the casing it ge
 everything that builds a new collection out of the headers (`merge`, `select`, `slice`, ...) hands back
 another case-insensitive `Patron::Headers`, while `to_h` is the way out to a plain Hash.
 
-The GET, HEAD, PUT, PATCH, POST and DELETE operations have their own methods, and any other
-HTTP verb can be sent through `request`:
+GET, HEAD, PUT, PATCH, POST, DELETE and COPY have methods of their own. Any other verb goes through
+`request`, which sends whatever HTTP token it is given, upper-cased - OPTIONS, TRACE, QUERY, PROPFIND
+and so on:
 
 ```ruby
 sess.put("/foo/baz", "some data")
 sess.delete("/foo/baz")
-sess.request(:propfind, "/foo", {"Depth" => "1"})
+sess.request(:propfind, "/foo", {"Depth" => "1"}, data: "<propfind/>")
+sess.request(:query, "/search", {"Content-Type" => "application/json"}, data: '{"q":"patron"}')
 ```
+
+Every verb can carry a body, given as `data:` or `file:`, except HEAD and TRACE: those raise an
+`ArgumentError` when given one, rather than send the request without it. POST, PUT and PATCH require
+a body. A Hash body is form-encoded, whatever the verb.
 
 A failed transfer raises a subclass of `Patron::Error` (`Patron::TimeoutError`, `Patron::ConnectionFailed`,
 `Patron::HostResolutionError` and so on). Every such error carries the libcurl error code as `curl_code`.

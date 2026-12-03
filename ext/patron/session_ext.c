@@ -97,7 +97,7 @@ REQUEST_ATTRIBUTES(DECLARE_ID)
 
 static ID id_to_path, id_to_s, id_response_class, id_default_response_charset;
 static ID id_read, id_readpartial, id_size, id_pos, id_seek, id_rewind;
-static ID id_get, id_post, id_put, id_patch, id_delete, id_head;
+static ID id_get, id_post, id_put, id_patch, id_delete, id_head, id_trace;
 static ID id_ivar_curl_code, id_raise, id_verify_connection;
 static ID id_url_kw, id_status_kw, id_redirect_count_kw, id_header_data_kw, id_body_kw,
           id_default_charset_kw, id_timings_kw;
@@ -1256,11 +1256,24 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
     }
     /* Downloads go through Session#get_file, which streams into the file from Ruby */
     if (RTEST(file_name)) rb_raise(rb_eArgError, "A GET with a file name has to go through Session#get_file");
-  } else if (action == id_post || action == id_put || action == id_patch) {
+  } else if (action == id_head || action == id_trace) {
+    /* Neither may carry a body (RFC 9110 9.3.2 and 9.3.8), and libcurl would wait in vain for the
+       response body of a HEAD that sends one, so a body is refused rather than dropped */
+    if (RTEST(upload_data) || RTEST(file_name)) {
+      rb_raise(rb_eArgError, "A %s request can not have a body", action == id_head ? "HEAD" : "TRACE");
+    }
+    if (action == id_head) {
+      setopt_or_raise(easy, CURLOPT_NOBODY, 1L);
+    } else {
+      setopt_or_raise(easy, CURLOPT_CUSTOMREQUEST, "TRACE");
+    }
+  } else {
+    /* Every other verb - the usual ones, OPTIONS, QUERY, PROPFIND or anything else - goes out as
+       it is named, with whatever body it is given */
+    VALUE verb = request_attr(request, id_action_name);
     VALUE multipart = request_attr(request, id_multipart);
-    const char *verb = action == id_post ? "POST" : action == id_put ? "PUT" : "PATCH";
 
-    setopt_or_raise(easy, CURLOPT_CUSTOMREQUEST, verb);
+    setopt_or_raise(easy, CURLOPT_CUSTOMREQUEST, StringValueCStr(verb));
 
     if (RTEST(multipart)) {
       if (RTEST(upload_data)) {
@@ -1274,25 +1287,14 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
       if (!s->mime) s->mime = curl_mime_init(easy);
       setopt_or_raise(easy, CURLOPT_MIMEPOST, s->mime);
     } else if (RTEST(upload_data)) {
-      if (action == id_post) setopt_or_raise(easy, CURLOPT_POST, 1L);
+      if (action == id_post || action == id_delete) setopt_or_raise(easy, CURLOPT_POST, 1L);
       set_request_body(s, upload_data);
     } else if (RTEST(file_name)) {
       s->headers = curl_slist_append(s->headers, "Transfer-Encoding: chunked");
       set_request_body_from_file(s, rb_obj_as_string(file_name));
-    } else {
+    } else if (action == id_post || action == id_put || action == id_patch) {
       rb_raise(rb_eArgError, "Must provide either data or a filename when doing a PUT, POST or PATCH");
     }
-  } else if (action == id_delete) {
-    if (RTEST(upload_data)) {
-      setopt_or_raise(easy, CURLOPT_POST, 1L);
-      set_request_body(s, upload_data);
-    }
-    setopt_or_raise(easy, CURLOPT_CUSTOMREQUEST, "DELETE");
-  } else if (action == id_head) {
-    setopt_or_raise(easy, CURLOPT_NOBODY, 1L);
-  } else {
-    VALUE verb = request_attr(request, id_action_name);
-    setopt_or_raise(easy, CURLOPT_CUSTOMREQUEST, StringValueCStr(verb));
   }
 
   setopt_or_raise(easy, CURLOPT_HTTPHEADER, s->headers);
@@ -1323,9 +1325,20 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
   value = request_attr(request, id_max_redirects);
   if (RTEST(value)) {
     long redirects = NUM2LONG(value);
-    setopt_or_raise(easy, CURLOPT_FOLLOWLOCATION, redirects == 0 ? 0L : 1L);
+#ifdef CURLFOLLOW_OBEYCODE
+    /* Makes a 303 turn any verb into a GET (RFC 9110 15.4.4). Otherwise the verb set as
+       CURLOPT_CUSTOMREQUEST goes to the new location as well, without its body */
+    long follow = CURLFOLLOW_OBEYCODE;
+#else
+    long follow = 1L;
+#endif
+    setopt_or_raise(easy, CURLOPT_FOLLOWLOCATION, redirects == 0 ? 0L : follow);
     setopt_or_raise(easy, CURLOPT_MAXREDIRS, redirects);
   }
+
+  /* Only a POST may become a GET after a 301 or a 302 (RFC 9110 15.4.2 and 15.4.3). Any other
+     verb with a body - PUT, DELETE, QUERY (RFC 10008 2.5) - is sent again with it */
+  if (action != id_post) setopt_or_raise(easy, CURLOPT_POSTREDIR, (long)(CURL_REDIR_POST_301 | CURL_REDIR_POST_302));
 
   value = request_attr(request, id_proxy);
   if (RTEST(value)) set_string_option(s, CURLOPT_PROXY, value, 0);
@@ -2173,6 +2186,7 @@ void Init_session_ext(void) {
   id_patch = rb_intern_const("patch");
   id_delete = rb_intern_const("delete");
   id_head = rb_intern_const("head");
+  id_trace = rb_intern_const("trace");
   id_ivar_curl_code = rb_intern_const("@curl_code");
   id_raise = rb_intern_const("raise");
   id_verify_connection = rb_intern_const("verify_connection");

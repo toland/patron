@@ -274,10 +274,12 @@ HitsServlet = Proc.new {|env|
   [200, {'content-type' => 'text/plain'}, [HITS_LOCK.synchronize { HITS[key] }.to_s]]
 }
 
-# A 307 to any URL, given as `url`, so the method and the body go along
+# A redirect to any URL, given as `url`, with the `status` given (307 by default, so the method
+# and the body go along)
 RedirectToServlet = Proc.new {|env|
   env['rack.input'].read
-  [307, {'location' => Rack::Utils.parse_nested_query(env['QUERY_STRING']).fetch('url')}, []]
+  params = Rack::Utils.parse_nested_query(env['QUERY_STRING'])
+  [params.fetch('status', '307').to_i, {'location' => params.fetch('url')}, []]
 }
 
 run Rack::URLMap.new({

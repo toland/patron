@@ -5,6 +5,7 @@ require 'timeout'
 require 'fileutils'
 require 'securerandom'
 require 'stringio'
+require 'tempfile'
 
 describe Patron::Session, :session do
 
@@ -409,6 +410,77 @@ describe Patron::Session, :session do
     body = readback(response.body)
     expect(body.request_method).to be == "DELETE"
     expect(body.header['content-length']).to be == [data.size.to_s]
+  end
+
+  describe "verbs without a method of their own" do
+    it "sends OPTIONS, QUERY and WebDAV verbs with a body, and without one" do
+      %w[OPTIONS QUERY PROPFIND MKCOL].each do |verb|
+        sent = readback(@session.request(verb.downcase, "/test", { "Content-Type" => "text/plain" }, data: "the body").body)
+        expect([sent.request_method, sent.body]).to eq([verb, "the body"])
+
+        sent = readback(@session.request(verb, "/test").body)
+        expect([sent.request_method, sent.body]).to eq([verb, ""])
+      end
+    end
+
+    it "sends a form-encoded Hash, a file and an IO as the body of a custom verb" do
+      sent = readback(@session.request(:query, "/test", {}, data: { q: "a b" }).body)
+      expect(sent.body).to eq("q=a%20b")
+
+      Tempfile.create("query") do |file|
+        file.write("from a file")
+        file.flush
+        sent = readback(@session.request(:query, "/test", {}, file: file.path).body)
+        expect(sent.body).to eq("from a file")
+      end
+
+      sent = readback(@session.request(:propfind, "/test", {}, data: StringIO.new("<propfind/>")).body)
+      expect([sent.request_method, sent.body]).to eq(["PROPFIND", "<propfind/>"])
+    end
+
+    it "sends TRACE without a body" do
+      sent = readback(@session.request(:trace, "/test").body)
+      expect([sent.request_method, sent.body]).to eq(["TRACE", ""])
+    end
+
+    it "sends params in the URL along with a form-encoded body, as RFC 10008 has QUERY take both" do
+      sent = readback(@session.request(:query, "/test?a=1", {}, query: { b: "x y" }, data: { q: "a&b" }).body)
+      expect(sent.fullpath).to eq("/test?a=1&b=x%20y")
+      expect(sent.header["content-type"]).to eq(["application/x-www-form-urlencoded"])
+      expect(sent.body).to eq("q=a%26b")
+    end
+
+    it "keeps the verb and the body of anything but POST through a 301 and a 302, and of everything through a 307 and a 308" do
+      @session.max_redirects = 1
+      %w[301 302 307 308].each do |status|
+        %i[query put delete].each do |verb|
+          sent = readback(@session.request(verb, "/redirect-to?status=#{status}&url=/test", {}, data: "the body").body)
+          expect([status, sent.request_method, sent.body]).to eq([status, verb.to_s.upcase, "the body"])
+        end
+      end
+      %w[307 308].each do |status|
+        sent = readback(@session.post("/redirect-to?status=#{status}&url=/test", "the body").body)
+        expect([status, sent.request_method, sent.body]).to eq([status, "POST", "the body"])
+      end
+    end
+
+    it "turns a POST after a 301, a 302 or a 303, and anything after a 303, into a GET", if: (Patron.libcurl_version_exact <=> [8, 13, 0]) >= 0 do
+      @session.max_redirects = 1
+      %w[301 302 303].each do |status|
+        sent = readback(@session.post("/redirect-to?status=#{status}&url=/test", "the body").body)
+        expect([status, sent.request_method, sent.body]).to eq([status, "GET", ""])
+      end
+      %i[query put delete].each do |verb|
+        sent = readback(@session.request(verb, "/redirect-to?status=303&url=/test", {}, data: "the body").body)
+        expect([verb, sent.request_method, sent.body]).to eq([verb, "GET", ""])
+      end
+    end
+
+    it "refuses a body with HEAD or TRACE, rather than drop it" do
+      expect { @session.request(:trace, "/test", {}, data: "x") }.to raise_error(ArgumentError, /TRACE request can not have a body/)
+      expect { @session.request(:head, "/test", {}, data: "x") }.to raise_error(ArgumentError, /HEAD request can not have a body/)
+      expect { @session.request(:head, "/test", {}, file: __FILE__) }.to raise_error(ArgumentError, /HEAD/)
+    end
   end
 
   it "should raise when no data is provided to :put" do

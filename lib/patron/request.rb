@@ -135,14 +135,16 @@ module Patron
     # @param data [Hash, #to_path, #read, #to_s, nil]
     def upload_data=(data)
       @upload_data = if data.is_a?(Hash) && !multipart
-        Util.build_query_string_from_hash(data, action == :post)
+        Util.build_query_string_from_hash(data, true)
       else
         data
       end
     end
 
-    # Sets the HTTP verb. Any HTTP token is accepted (#180); the ones libcurl does not know
-    # natively are sent as custom requests.
+    # Sets the HTTP verb. Any HTTP token is accepted and sent as it is named, in upper case: GET,
+    # HEAD, POST, PUT, PATCH, DELETE, OPTIONS, TRACE, QUERY, and the WebDAV ones (PROPFIND,
+    # MKCOL, COPY, MOVE, LOCK...) alike. Every verb can carry a body except HEAD and TRACE, which
+    # raise an ArgumentError when given one. POST, PUT and PATCH require a body.
     #
     # @param action [Symbol, String]
     def action=(action)
