@@ -146,12 +146,13 @@ struct patron_session {
   VALUE cert_store;                   /* the OpenSSL::X509::Store verifying every connection, or nil */
   CURLcode result;
   long head_length;                   /* header_buf bytes up to head-complete; trailers follow */
-  size_t redeliver_skip;              /* bytes at the start of the next delivery already handed out */
+  long overflow_pos;                  /* bytes at the start of overflow handed out already */
   long read_limit;                    /* length read_buf may grow to, -1 for unbounded */
   double read_timeout;                /* seconds allowed between two deliveries, 0 for none */
   double last_activity;               /* monotonic seconds of the last delivery */
   curl_off_t last_ulnow;              /* request body bytes sent as of the last progress call */
   VALUE read_buf;                     /* the caller's String, set only during transfer_read */
+  VALUE overflow;                     /* body bytes that did not fit in read_buf, for the next read */
   VALUE owner;                        /* the Fiber that started the transfer */
   VALUE owner_thread;                 /* and its Thread */
   int in_scheduler_wait;              /* the owner is parked in the Fiber scheduler by wait_with_scheduler() */
@@ -204,6 +205,7 @@ static void session_mark(void *ptr) {
   rb_gc_mark_movable(s->upload_buf);
   rb_gc_mark_movable(s->pending_errinfo);
   rb_gc_mark_movable(s->read_buf);
+  rb_gc_mark_movable(s->overflow);
   rb_gc_mark_movable(s->owner);
   rb_gc_mark_movable(s->owner_thread);
   rb_gc_mark_movable(s->cert_store);
@@ -224,6 +226,7 @@ static void session_compact(void *ptr) {
   s->upload_buf = rb_gc_location(s->upload_buf);
   s->pending_errinfo = rb_gc_location(s->pending_errinfo);
   s->read_buf = rb_gc_location(s->read_buf);
+  s->overflow = rb_gc_location(s->overflow);
   s->owner = rb_gc_location(s->owner);
   s->owner_thread = rb_gc_location(s->owner_thread);
   s->cert_store = rb_gc_location(s->cert_store);
@@ -379,15 +382,18 @@ static void mark_head_complete(struct patron_session *s) {
 /* libcurl drops the bodies of the redirects it follows and 1xx responses have none, so the
  * first body byte always belongs to the final response: the head is complete by then.
  *
- * A streamed transfer writes into the caller's String. When a delivery does not fit, what
- * fits is copied and the transfer paused; libcurl then delivers the very same bytes again
- * after curl_easy_pause(CURLPAUSE_CONT), and redeliver_skip steps over the part handed out
- * already. Outside of transfer_read there is no String to write to, so the transfer pauses
- * without taking anything. */
+ * A streamed transfer writes into the caller's String, and only during transfer_read. What does
+ * not fit goes to the overflow buffer, which the next read hands out first. Outside of
+ * transfer_read there is no String to write to, so the transfer pauses without taking anything,
+ * and libcurl delivers those bytes again after curl_easy_pause(CURLPAUSE_CONT).
+ *
+ * The callback never pauses during transfer_read. libcurl 8.10 and later fail the transfer
+ * ("Failed writing received data") when it pauses again while libcurl hands over bytes it held
+ * back during a pause, and taking a delivery in part leads straight there. */
 static size_t body_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
   struct patron_session *s = userdata;
   size_t len = size * nmemb;
-  size_t taken = 0, room, n;
+  size_t room = 0, n;
   long cur;
 
   mark_head_complete(s);
@@ -395,39 +401,31 @@ static size_t body_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata
   s->last_activity = monotonic_now();
   if (!s->streaming) return append_to_string(s, s->body_buf, ptr, len);
 
-  if (s->redeliver_skip) {
-    if (s->redeliver_skip >= len) {
-      s->redeliver_skip -= len;
-      return len;
-    }
-    taken = s->redeliver_skip;
-    s->redeliver_skip = 0;
-  }
-
   if (NIL_P(s->read_buf)) {
-    s->redeliver_skip = taken;
     s->paused = 1;
     return CURL_WRITEFUNC_PAUSE;
   }
 
-  if (s->read_limit < 0) {
-    if (append_to_string(s, s->read_buf, ptr + taken, len - taken) != len - taken) return 0;
-    return len;
+  /* Bytes already waiting in the overflow go out first, so these go after them */
+  if (NIL_P(s->overflow) || RSTRING_LEN(s->overflow) == s->overflow_pos) {
+    cur = RSTRING_LEN(s->read_buf);
+    if (s->read_limit < 0) {
+      room = len;
+    } else if (s->read_limit > cur) {
+      room = (size_t)(s->read_limit - cur);
+    }
+    n = len < room ? len : room;
+    if (n) {
+      if (append_to_string(s, s->read_buf, ptr, n) != n) return 0;
+    }
+    ptr += n;
+    len -= n;
+    if (!len) return size * nmemb;
   }
 
-  cur = RSTRING_LEN(s->read_buf);
-  room = s->read_limit > cur ? (size_t)(s->read_limit - cur) : 0;
-  n = len - taken < room ? len - taken : room;
-  if (n) {
-    memcpy(RSTRING_PTR(s->read_buf) + cur, ptr + taken, n);
-    rb_str_set_len(s->read_buf, cur + (long)n);
-  }
-  if (taken + n < len) {
-    s->redeliver_skip = taken + n;
-    s->paused = 1;
-    return CURL_WRITEFUNC_PAUSE;
-  }
-  return len;
+  if (NIL_P(s->overflow)) SESSION_WRITE(s, overflow, rb_str_buf_new((long)len));
+  if (append_to_string(s, s->overflow, ptr, len) != len) return 0;
+  return size * nmemb;
 }
 
 /* The early head-complete trigger: the blank line ending a 2xx head. A 2xx is never followed
@@ -861,6 +859,7 @@ static VALUE session_alloc(VALUE klass) {
   s->request_content_length = -1;
   s->pending_errinfo = Qnil;
   s->read_buf = Qnil;
+  s->overflow = Qnil;
   s->owner = Qnil;
   s->owner_thread = Qnil;
   s->cert_store = Qnil;
@@ -1709,8 +1708,9 @@ static void begin_transfer(struct patron_session *s, VALUE request, int streamin
   s->read_timed_out = 0;
   s->connected = 0;
   s->last_ulnow = 0;
-  s->redeliver_skip = 0;
+  s->overflow_pos = 0;
   s->read_limit = -1;
+  SESSION_WRITE(s, overflow, Qnil);
   SESSION_WRITE(s, header_buf, rb_str_buf_new(HEADER_BUFFER_INITIAL_CAPACITY));
   SESSION_WRITE(s, body_buf, streaming ? Qnil : rb_str_buf_new(BODY_BUFFER_INITIAL_CAPACITY));
 
@@ -1788,6 +1788,7 @@ static VALUE cleanup(VALUE self) {
   SESSION_WRITE(s, upload_io, Qnil);
   SESSION_WRITE(s, upload_buf, Qnil);
   SESSION_WRITE(s, read_buf, Qnil);
+  SESSION_WRITE(s, overflow, Qnil);
   SESSION_WRITE(s, owner, Qnil);
   SESSION_WRITE(s, owner_thread, Qnil);
   s->in_scheduler_wait = 0;
@@ -1930,12 +1931,31 @@ struct read_args {
   VALUE buf;
 };
 
+/* Moves what is waiting in the overflow buffer into the caller's String, as much as fits */
+static void drain_overflow(struct patron_session *s, struct read_args *a) {
+  long waiting, n;
+
+  if (NIL_P(s->overflow)) return;
+  waiting = RSTRING_LEN(s->overflow) - s->overflow_pos;
+  if (waiting <= 0) return;
+
+  n = a->maxlen < 0 ? waiting : (waiting < a->maxlen ? waiting : a->maxlen);
+  rb_str_cat(a->buf, RSTRING_PTR(s->overflow) + s->overflow_pos, n);
+  s->overflow_pos += n;
+  if (s->overflow_pos == RSTRING_LEN(s->overflow)) {
+    rb_str_set_len(s->overflow, 0);
+    s->overflow_pos = 0;
+  }
+}
+
 static VALUE read_into_buf(VALUE ptr) {
   struct read_args *a = (struct read_args *)ptr;
   struct patron_session *s = a->s;
   long placed;
 
-  if (s->paused) {
+  drain_overflow(s, a);
+
+  if (RSTRING_LEN(a->buf) == a->keep && s->paused) {
     CURLcode rc;
     s->paused = 0;
     s->last_activity = monotonic_now();
@@ -1944,7 +1964,7 @@ static VALUE read_into_buf(VALUE ptr) {
     if (rc != CURLE_OK) raise_curl_error(error_class_for(rc), rc, s->error_buf);
   }
 
-  if (!s->paused && RSTRING_LEN(a->buf) == a->keep && !s->done) {
+  if (RSTRING_LEN(a->buf) == a->keep && !s->done) {
     s->last_activity = monotonic_now();
     drive_transfer(s, UNTIL_DATA, a->keep);
   }

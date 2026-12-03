@@ -1,5 +1,9 @@
 ### Unreleased
 
+* Fix: reading a streamed body in pieces smaller than libcurl delivers failed with "Socket not ready for
+  send/recv" or "Failed writing received data" on newer libcurl (seen on 8.16). Patron took such a
+  delivery in part and paused, and libcurl does not survive a pause while it hands over held-back bytes.
+  What does not fit in the String given to `read` is now kept for the next read instead
 * `Session#cacert` is `cert_bundle_path` now, the path to a PEM bundle of CA certificates. `cacert` still
   works - as a Session or Request attribute, a `Session.new` keyword and a request option - and warns once
 * The CA and client certificate attributes check what they are given as it is assigned, and raise on the
