@@ -65,6 +65,18 @@ describe Patron::Request, :unit do
     it "raises when assigned something other than a hash" do
       expect { request.headers = :foo }.to raise_error(ArgumentError)
     end
+
+    it "keeps the last of the names that differ only in case, under its own spelling" do
+      request.headers = { "User-Agent" => "a", "Accept" => "*/*", "user-agent" => "b" }
+      expect(request.headers).to eq("Accept" => "*/*", "user-agent" => "b")
+    end
+
+    it "raises for a CR, LF or NUL in a name or a value" do
+      ["a\rb", "a\nb", "a\0b"].each do |bad|
+        expect { request.headers = { "X-A" => bad } }.to raise_error(ArgumentError, /CR, LF or NUL/)
+        expect { request.headers = { bad => "x" } }.to raise_error(ArgumentError, /CR, LF or NUL/)
+      end
+    end
   end
 
   describe "buffer_size" do

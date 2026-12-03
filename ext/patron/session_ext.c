@@ -84,7 +84,7 @@ static VALUE hHTTPVersions;
 #define REQUEST_ATTRIBUTES(X) \
   X(action) X(action_name) X(headers) X(url) X(timeout) X(connect_timeout) \
   X(dns_cache_timeout) X(low_speed_time) X(low_speed_limit) X(max_redirects) \
-  X(proxy) X(proxy_type) X(credentials) X(auth_type) X(ignore_content_length) \
+  X(proxy) X(proxy_type) X(no_proxy) X(credentials) X(auth_type) X(ignore_content_length) \
   X(insecure) X(ssl_version) X(http_version) X(ssl_cert) X(ssl_cert_type) \
   X(ssl_key) X(ssl_key_password) X(cert_bundle_path) X(buffer_size) X(download_byte_limit) \
   X(progress_callback) X(automatic_content_encoding) X(force_ipv4) \
@@ -1345,6 +1345,10 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
 
   value = request_attr(request, id_proxy_type);
   if (RTEST(value)) setopt_or_raise(easy, CURLOPT_PROXYTYPE, NUM2LONG(value));
+
+  /* An empty String counts too: it stops libcurl from reading NO_PROXY from the environment */
+  value = request_attr(request, id_no_proxy);
+  if (!NIL_P(value)) set_string_option(s, CURLOPT_NOPROXY, value, 0);
 
   value = request_attr(request, id_credentials);
   if (RTEST(value)) {
