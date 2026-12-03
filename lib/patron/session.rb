@@ -59,6 +59,12 @@ module Patron
     # @see Patron::ProxyType
     attr_accessor :proxy_type
 
+    # @return [String, nil] the hosts to reach without the proxy, comma-separated, in the NO_PROXY
+    #   format libcurl understands ("example.com,.internal,10.0.0.0/8", or "*" for all of them). nil, the
+    #   default, has libcurl read NO_PROXY or no_proxy from the environment, even for a proxy set here;
+    #   an empty String uses the proxy for every host whatever the environment says
+    attr_accessor :no_proxy
+
     # @return [Hash] headers used in all requests.
     attr_accessor :headers
 
@@ -716,7 +722,7 @@ module Patron
 
     REQUEST_ATTRIBUTES_FROM_SESSION = %i[
       automatic_content_encoding timeout connect_timeout dns_cache_timeout low_speed_time low_speed_limit
-      force_ipv4 max_redirects username password proxy proxy_type auth_type insecure ssl_version http_version
+      force_ipv4 max_redirects username password proxy proxy_type no_proxy auth_type insecure ssl_version http_version
       cert_bundle_path ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
       download_byte_limit progress_callback read_timeout cert_directory_path verify_hostname client_cert client_key
       cert_bundle cert_store

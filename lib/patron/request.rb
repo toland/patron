@@ -12,7 +12,7 @@ module Patron
   class Request
     ATTRIBUTES = %i[
       action url headers timeout connect_timeout dns_cache_timeout max_redirects
-      username password auth_type proxy proxy_type insecure cert_bundle_path
+      username password auth_type proxy proxy_type no_proxy insecure cert_bundle_path
       ssl_version http_version ssl_cert ssl_cert_type ssl_key ssl_key_password
       ignore_content_length buffer_size download_byte_limit progress_callback
       automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
@@ -27,7 +27,7 @@ module Patron
     ACTION_RE = /\A[A-Za-z][A-Za-z0-9-]*\z/
 
     # Attributes without validation of their own
-    attr_accessor :url, :username, :password, :file_name, :proxy, :proxy_type, :insecure, :dns_cache_timeout,
+    attr_accessor :url, :username, :password, :file_name, :proxy, :proxy_type, :no_proxy, :insecure, :dns_cache_timeout,
                   :ignore_content_length, :multipart, :ssl_version, :http_version,
                   :automatic_content_encoding, :force_ipv4, :download_byte_limit, :low_speed_time,
                   :low_speed_limit, :progress_callback, :ssl_cert, :ssl_cert_type, :ssl_key, :ssl_key_password,
@@ -183,9 +183,24 @@ module Patron
     end
 
     # @param new_headers [Hash] replaces the headers set so far
+    # Sets the headers to send. Names that differ only in case are one header, so the last of them
+    # wins, under its own spelling - that is how a request header replaces a Session one. A CR, LF or
+    # NUL in a name or a value raises an ArgumentError, since libcurl would send what follows a line
+    # break as a header of its own.
+    #
+    # @param new_headers [Hash] header name => value, both turned into Strings with `to_s`
     def headers=(new_headers)
       raise ArgumentError, "Headers must be a hash" unless new_headers.is_a?(Hash)
-      @headers = new_headers
+      spellings = {}
+      @headers = new_headers.each_with_object({}) do |(name, value), headers|
+        if name.to_s.match?(/[\r\n\0]/) || value.to_s.match?(/[\r\n\0]/)
+          raise ArgumentError, "The #{name.to_s.inspect} header has a CR, LF or NUL in it"
+        end
+        folded = name.to_s.downcase
+        headers.delete(spellings[folded]) if spellings.key?(folded)
+        spellings[folded] = name
+        headers[name] = value
+      end
     end
 
     # @param size [Integer, nil] the receive buffer size libcurl should use, nil for its default

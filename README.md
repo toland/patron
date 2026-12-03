@@ -99,6 +99,19 @@ You can ship custom headers with a single request:
 sess.post("/foo/stuff", "some data", {"Content-Type" => "text/plain"})
 ```
 
+A request header replaces a Session header of the same name, whatever the casing of either. A header
+with a CR, LF or NUL in its name or value raises an `ArgumentError` instead of being sent, since what
+follows a line break would go out as a header of its own.
+
+libcurl reads `NO_PROXY` (and `no_proxy`) from the environment, even for a proxy set on the Session.
+`no_proxy` lists the hosts to reach directly instead, and an empty String has every request go
+through the proxy:
+
+```ruby
+sess.proxy = "http://proxy.internal:3128"
+sess.no_proxy = "localhost,.internal"
+```
+
 A request body can be a String, a File (uploaded straight from disk by libcurl) or anything that
 responds to `readpartial` or `read`, which is streamed. With `readpartial` a pipe or a socket goes out
 as soon as something is written to it. A body without a `size` goes out with chunked transfer-encoding,

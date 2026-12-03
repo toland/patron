@@ -1,5 +1,12 @@
 ### Unreleased
 
+* Fix: a request header and a Session header whose names differ only in case were both sent (a Session
+  `User-Agent` and a request `user-agent` went out as two). The request one replaces the Session one now
+* Fix: a CR, LF or NUL in a header name or value was sent as it was, so a value could carry a header of
+  its own. It raises an ArgumentError now
+* `Session#no_proxy` (and the `no_proxy` request option) lists the hosts to reach without the proxy, and
+  an empty String has libcurl ignore `NO_PROXY` in the environment, which it otherwise reads even for a
+  proxy set explicitly
 * Fix: reading a streamed body in pieces smaller than libcurl delivers failed with "Socket not ready for
   send/recv" or "Failed writing received data" on newer libcurl (seen on 8.16). Patron took such a
   delivery in part and paused, and libcurl does not survive a pause while it hands over held-back bytes.

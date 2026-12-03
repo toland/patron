@@ -196,6 +196,46 @@ describe Patron::Session, :session do
     expect(body.header["user-agent"]).to be == ["PatronTest"]
   end
 
+  it "replaces a Session header with a request header that differs only in case, rather than send both" do
+    @session.headers = { "User-Agent" => "session", "X-Kept" => "yes" }
+    body = readback(@session.get("/test", { "user-agent" => "request" }).body)
+    expect(body.header["user-agent"]).to eq(["request"])
+    expect(body.header["x-kept"]).to eq(["yes"])
+  end
+
+  it "refuses a header with a CR or LF in it rather than send the header it would start" do
+    expect { @session.get("/test", { "X-A" => "a\r\nX-Injected: 1" }) }.to raise_error(ArgumentError, /CR, LF or NUL/)
+    @session.headers["X-Session\nX-Injected"] = "1"
+    expect { @session.get("/test") }.to raise_error(ArgumentError, /CR, LF or NUL/)
+  end
+
+  describe "no_proxy" do
+    around do |example|
+      saved = ENV.to_h.slice("no_proxy", "NO_PROXY")
+      ENV["no_proxy"] = ENV["NO_PROXY"] = "*"
+      example.run
+    ensure
+      %w[no_proxy NO_PROXY].each { |name| saved.key?(name) ? ENV[name] = saved[name] : ENV.delete(name) }
+    end
+
+    before { @session.proxy = "http://127.0.0.1:1" }
+
+    it "leaves libcurl to read NO_PROXY from the environment when nil" do
+      expect(@session.get("/test").status).to eq(200)
+    end
+
+    it "uses the proxy for every host when empty, whatever the environment says" do
+      @session.no_proxy = ""
+      expect { @session.get("/test") }.to raise_error(Patron::ConnectionFailed)
+    end
+
+    it "reaches the hosts it lists without the proxy" do
+      @session.no_proxy = "example.com,localhost"
+      expect(@session.get("/test").status).to eq(200)
+      expect { @session.request(:get, "/test", {}, no_proxy: "example.com") }.to raise_error(Patron::ConnectionFailed)
+    end
+  end
+
   it "should include default headers in a request, if they were defined" do
     @session.headers = {"User-Agent" => "PatronTest"}
     response = @session.get("/test")
