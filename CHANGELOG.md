@@ -1,5 +1,7 @@
 ### Unreleased
 
+### 1.2.0
+
 * Fix: a request header and a Session header whose names differ only in case were both sent (a Session
   `User-Agent` and a request `user-agent` went out as two). The request one replaces the Session one now
 * Fix: a CR, LF or NUL in a header name or value was sent as it was, so a value could carry a header of
