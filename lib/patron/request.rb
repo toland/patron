@@ -17,7 +17,7 @@ module Patron
       ignore_content_length buffer_size download_byte_limit progress_callback
       automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
       upload_data file_name multipart read_timeout cert_directory_path verify_hostname client_cert client_key
-      cert_bundle cert_store
+      cert_bundle cert_store ciphers
     ].freeze
 
     # The two ways to name the CAs to trust, see Session#cert_store
@@ -35,7 +35,7 @@ module Patron
 
     attr_reader :action, :headers, :timeout, :connect_timeout, :max_redirects, :auth_type, :buffer_size, :upload_data,
                 :read_timeout, :cert_bundle_path, :cert_directory_path, :cert_bundle, :client_cert, :client_key,
-                :cert_store
+                :cert_store, :ciphers
 
     # Defaults to a GET with no timeouts and unlimited redirects. Attributes may be given as
     # keywords; `action` and `multipart` are applied first since `upload_data=` depends on them.
@@ -201,6 +201,14 @@ module Patron
         spellings[folded] = name
         headers[name] = value
       end
+    end
+
+    # @param list [String, Array<String>, nil] the TLS cipher suites to allow, see Session#ciphers. An Array
+    #   is joined with colons, as OpenSSL::SSL::SSLContext#ciphers= does
+    def ciphers=(list)
+      list = list.join(":") if list.is_a?(Array)
+      raise TypeError, "ciphers takes a String or an Array of Strings, not #{list.class}" unless list.nil? || list.is_a?(String)
+      @ciphers = list
     end
 
     # @param size [Integer, nil] the receive buffer size libcurl should use, nil for its default

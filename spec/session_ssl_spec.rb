@@ -778,6 +778,62 @@ describe Patron::Session, :session do
   end
 
   # ------------------------------------------------------------------------
+  describe "choosing the cipher suites with ciphers" do
+    let(:certs) { File.join(__dir__, 'support', 'certs') }
+
+    # A one-shot TLS 1.2 server answering 200, giving the cipher suite it agreed on - TLS 1.3 suites are
+    # not what ciphers chooses
+    def negotiated_cipher
+      ctx = OpenSSL::SSL::SSLContext.new
+      ctx.cert = OpenSSL::X509::Certificate.new(File.read(File.join(certs, 'cacert.pem')))
+      ctx.key = OpenSSL::PKey.read(File.read(File.join(certs, 'privkey.pem')))
+      ctx.max_version = OpenSSL::SSL::TLS1_2_VERSION
+      server = OpenSSL::SSL::SSLServer.new(TCPServer.new('127.0.0.1', 0), ctx)
+      cipher = nil
+      thread = Thread.new do
+        conn = server.accept
+        cipher = conn.cipher.first
+        nil while (line = conn.gets) && line != "\r\n"
+        conn.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        conn.close
+      rescue OpenSSL::SSL::SSLError, IOError
+        nil # a handshake the client gave up on, or no connection at all
+      end
+      yield "https://localhost:#{server.to_io.addr[1]}/"
+      cipher
+    ensure
+      thread&.join(5)
+      server&.close
+    end
+
+    it "offers only the suites given, as a String or an Array" do
+      @session.ciphers = "ECDHE-RSA-AES128-GCM-SHA256"
+      expect(negotiated_cipher { |url| @session.get(url) }).to eq("ECDHE-RSA-AES128-GCM-SHA256")
+
+      @session.ciphers = ["ECDHE-RSA-AES256-GCM-SHA384", "!aNULL"]
+      expect(negotiated_cipher { |url| @session.get(url) }).to eq("ECDHE-RSA-AES256-GCM-SHA384")
+    end
+
+    it "lets a request choose its own" do
+      @session.ciphers = "ECDHE-RSA-AES128-GCM-SHA256"
+      cipher = negotiated_cipher { |url| @session.request(:get, url, {}, ciphers: "ECDHE-RSA-AES256-GCM-SHA384") }
+
+      expect(cipher).to eq("ECDHE-RSA-AES256-GCM-SHA384")
+    end
+
+    it "fails the handshake when the server has none of them, and raises for a list the backend can not use" do
+      @session.ciphers = "ECDHE-ECDSA-AES128-GCM-SHA256" # the server's key is RSA
+      expect { negotiated_cipher { |url| @session.get(url) } }.to raise_error(Patron::Error)
+
+      @session.ciphers = "NO-SUCH-CIPHER"
+      expect { @session.get("/test") }.to raise_error(Patron::Error) { |e| expect(e.curl_code).to eq(59) }
+    end
+
+    it "takes only a String or an Array" do
+      expect { @session.request(:get, "/test", {}, ciphers: 1) }.to raise_error(TypeError, /ciphers/)
+    end
+  end
+
   describe 'when debug is enabled' do
     it 'it should not clobber stderr' do
       rdev = STDERR.stat.rdev
