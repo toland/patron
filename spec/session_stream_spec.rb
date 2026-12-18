@@ -19,12 +19,18 @@ describe "Patron::Session#stream", :session do
   def counter_body(lines) = (0...lines).map { |i| format("%07d\n", i) }.join
 
   # A one-shot HTTP server writing `response` verbatim, for what Puma cannot send
-  def with_raw_response(response)
+  # Several parts are written with a pause between them, for a response that is still arriving
+  def with_raw_response(*parts)
     server = TCPServer.new('127.0.0.1', 0)
     thread = Thread.new do
       conn = server.accept
       nil while (line = conn.gets) && line != "\r\n"
-      conn.write(response)
+      parts.each_with_index do |part, i|
+        sleep 0.3 if i.positive?
+        conn.write(part)
+      rescue Errno::EPIPE, Errno::ECONNRESET
+        break # the client has gone
+      end
       sleep 0.2
       conn.close
     end
@@ -507,8 +513,11 @@ describe "Patron::Session#stream", :session do
       end
     end
 
+    # The rest has to be still on its way: a response that is all there when the block ends gets
+    # taken in whole, trailers and all, since what read does not ask for yet is kept for later
     it "leaves them empty when the block ends early" do
-      with_raw_response(chunked_with_trailers) do |url|
+      head, rest = chunked_with_trailers.split("6\r\n world", 2)
+      with_raw_response(head, "6\r\n world#{rest}") do |url|
         stats = session.get_stream("#{url}/") { |stream| stream.read(2) }
         expect(stats.complete?).to be(false)
         expect(stats.trailers).to eq({})
