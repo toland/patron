@@ -81,6 +81,13 @@ module Patron
     # "TLSv1", "TLSv1_0", "TLSv1_1", "TLSv1_2" and "TLSv1_3".
     attr_accessor :ssl_version
 
+    # @return [String, Array<String>, nil] the TLS cipher suites to allow, in the format libcurl's TLS
+    #   backend takes - for OpenSSL a cipher string like "ECDHE+AESGCM:!aNULL", as with
+    #   OpenSSL::SSL::SSLContext#ciphers=. An Array is joined with colons. nil leaves the backend's
+    #   defaults. With OpenSSL these are the TLS 1.2 and older suites; TLS 1.3 has suites of its own,
+    #   which this does not change (libcurl's `CURLOPT_SSL_CIPHER_LIST`)
+    attr_accessor :ciphers
+
     # @return [String] the HTTP version for the requests, or "None" if libcurl is to choose permitted versions.
     # The supported values are the keys of Patron::Request::HTTP_VERSIONS: "None", "HTTPv1_0", "HTTPv1_1",
     # "HTTPv2_0", "HTTPv2_TLS", "HTTPv2_PRIOR", "HTTPv3" and (with libcurl 7.88+) "HTTPv3_ONLY".
@@ -725,7 +732,7 @@ module Patron
       force_ipv4 max_redirects username password proxy proxy_type no_proxy auth_type insecure ssl_version http_version
       cert_bundle_path ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
       download_byte_limit progress_callback read_timeout cert_directory_path verify_hostname client_cert client_key
-      cert_bundle cert_store
+      cert_bundle cert_store ciphers
     ].freeze
     private_constant :REQUEST_ATTRIBUTES_FROM_SESSION
 

@@ -227,6 +227,7 @@ not given, and the Session's apply.
 | `cert_bundle` | the PEM text of one or more CA certificates | `ca.to_pem` | `CURLOPT_CAINFO_BLOB` |
 | `cert_store` | an `OpenSSL::X509::Store` | `OpenSSL::X509::Store.new.tap(&:set_default_paths)` | none, see above |
 | `verify_hostname` | `false` to skip only the host name check | `false` | `CURLOPT_SSL_VERIFYHOST` |
+| `ciphers` | the TLS 1.2 and older cipher suites to allow, as the TLS backend names them; an Array is joined with colons | `"ECDHE+AESGCM:!aNULL"` | `CURLOPT_SSL_CIPHER_LIST` |
 | `ssl_cert` | path to the client certificate file | `"/path/to/client.p12"` | `CURLOPT_SSLCERT` |
 | `client_cert` | the client certificate itself, PEM text or PKCS#12 bytes | `File.binread("client.p12")` | `CURLOPT_SSLCERT_BLOB` |
 | `ssl_cert_type` | the form of `ssl_cert` or `client_cert`: `"PEM"` (default), `"DER"` or `"P12"` | `"P12"` | `CURLOPT_SSLCERTTYPE` |

@@ -89,7 +89,7 @@ static VALUE hHTTPVersions;
   X(ssl_key) X(ssl_key_password) X(cert_bundle_path) X(buffer_size) X(download_byte_limit) \
   X(progress_callback) X(automatic_content_encoding) X(force_ipv4) \
   X(upload_data) X(file_name) X(multipart) X(read_timeout) X(verify_hostname) \
-  X(cert_directory_path) X(client_cert) X(client_key) X(cert_bundle) X(cert_store)
+  X(cert_directory_path) X(client_cert) X(client_key) X(cert_bundle) X(cert_store) X(ciphers)
 
 #define DECLARE_ID(name) static ID id_##name;
 REQUEST_ATTRIBUTES(DECLARE_ID)
@@ -1374,6 +1374,9 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
   if (RTEST(value)) {
     setopt_or_raise(easy, CURLOPT_SSLVERSION, lookup_version(hSSLVersions, value, eUnsupportedSSLVersion, "SSL version"));
   }
+
+  value = request_attr(request, id_ciphers);
+  if (RTEST(value)) set_string_option(s, CURLOPT_SSL_CIPHER_LIST, value, 0);
 
   value = request_attr(request, id_http_version);
   if (RTEST(value)) {

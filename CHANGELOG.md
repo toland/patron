@@ -1,5 +1,9 @@
 ### Unreleased
 
+* `Session#ciphers` (also a Request attribute and a request option) chooses the TLS cipher suites to
+  allow, as a String in the format of libcurl's TLS backend or an Array joined with colons, like
+  `OpenSSL::SSL::SSLContext#ciphers=`. With OpenSSL it covers TLS 1.2 and older (`CURLOPT_SSL_CIPHER_LIST`)
+
 ### 1.2.0
 
 * Fix: a request header and a Session header whose names differ only in case were both sent (a Session
