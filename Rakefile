@@ -37,5 +37,17 @@ task :types do
   sh 'srb tc'
 end
 
+desc "Regenerate sig/generated and commit it if it changed"
+task "types:commit" do
+  sh 'script/generate_rbs'
+  unless `git status --porcelain -- sig/generated`.empty?
+    sh 'git add sig/generated'
+    sh "git commit -m 'Regenerate type signatures for #{Patron::VERSION}' -- sig/generated"
+  end
+end
+
+# Before the build, so that the commit is in the tagged release and guard_clean finds the tree clean
+Rake::Task[:release].prerequisites.unshift("types:commit")
+
 task :default => [:clobber, :compile, :spec]
 task :build => [:clobber] # Make sure no binaries end up in the gem

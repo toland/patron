@@ -452,7 +452,7 @@ them, so after changing a signature run
 
     $ bundle exec script/generate_rbs
 
-and commit what changed. A few things are written by hand, for one checker only:
+and commit what changed (`rake release` does it too, before it builds the gem). A few things are written by hand, for one checker only:
 
 * `sig/patron/` and `rbi/patron.rbi`: the methods and constants of the C extension, the members of the
   `Data` classes, and the deprecated `cacert` readers and writers
