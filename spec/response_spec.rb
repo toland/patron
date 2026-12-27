@@ -166,6 +166,15 @@ describe Patron::Response, :session do
         response.decoded_body
       }.to raise_error(Patron::HeaderCharsetInvalid)
     end
+
+    it "refuses a charset that Encoding.find finds nil for" do
+      Encoding.default_internal = nil # Encoding.find("internal") is nil then
+      headers = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=internal\r\n"
+      response = Patron::Response.new(url: "url", status: 200, header_data: headers, body: +"hi")
+
+      expect(response).not_to be_body_decodable
+      expect { response.decoded_body }.to raise_error(Patron::HeaderCharsetInvalid)
+    end
   end
 
   it "decodes a header that contains UTF-8 even though internal encoding is ASCII" do

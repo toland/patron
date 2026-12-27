@@ -61,7 +61,8 @@ module Patron
 
     def encoding_from_headers_or_binary
       return Encoding::BINARY unless (charset_name = charset_from_content_type)
-      Encoding.find(charset_name)
+      # "internal" finds nil while Encoding.default_internal is unset
+      Encoding.find(charset_name) || raise(ArgumentError, "#{charset_name} names no encoding")
     rescue ArgumentError # invalid charset name
       raise HeaderCharsetInvalid,
             INVALID_CHARSET_NAME_ERROR % { content_type: content_type_header.inspect }

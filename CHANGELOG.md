@@ -1,5 +1,9 @@
 ### Unreleased
 
+* Fix: a response whose Content-Type named the charset "internal" raised a TypeError from `decoded_body`
+  and `body_decodable?`, since `Encoding.find("internal")` is nil while `Encoding.default_internal` is
+  unset. It is an invalid charset now, like any other name Ruby does not know
+
 ### 1.3.0
 
 * `Session#ciphers` (also a Request attribute and a request option) chooses the TLS cipher suites to
