@@ -1,5 +1,8 @@
 ### Unreleased
 
+* Fix: the values of a Hash given as `:query` were not escaped. `{ q: "a&b" }` was sent as `q=a&b`, and a
+  `+` was read as a space. Values that were escaped by hand to avoid this are escaped twice now
+
 ### 1.3.0
 
 * `Session#ciphers` (also a Request attribute and a request option) chooses the TLS cipher suites to
