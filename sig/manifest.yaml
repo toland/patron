@@ -1,0 +1,5 @@
+# The stdlib libraries the signatures use, for `rbs collection install` in users' apps
+dependencies:
+  - name: uri
+  - name: openssl
+  - name: pathname

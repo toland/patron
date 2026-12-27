@@ -1,0 +1,21 @@
+# Generated from lib/patron/response_decoding.rb with RBS::Inline
+
+module Patron
+  # Contains methods used for decoding the HTTP response body. These are only ever used internally
+  # by the Response class.
+  module ResponseDecoding : ResponseHead
+    @body: String?
+
+    private
+
+    MISREPORTED_ENCODING_ERROR: ::String
+
+    INVALID_CHARSET_NAME_ERROR: ::String
+
+    INTERNAL_CHARSET_MISMATCH_ERROR: ::String
+    def decode_body: (bool strict) -> String
+    def convert_encoding_and_raise: (String str) -> String
+    def encoding_from_headers_or_binary: () -> Encoding
+    def internal_encoding: () -> Encoding
+  end
+end

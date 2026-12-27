@@ -1,0 +1,112 @@
+# Generated from lib/patron/response_stream.rb with RBS::Inline
+
+module Patron
+  # The response of Session#stream while its block runs: the complete head, and the verbs that
+  # receive the body. Every read drives the transfer itself, in the calling thread or fiber, until
+  # some bytes have arrived, so waiting for the network yields to a Fiber scheduler like any other
+  # IO, and an exception raised between two reads is plain Ruby.
+  #
+  # The reading methods follow IO: #read and #readpartial fill a String the caller owns, so that
+  # `IO.copy_stream(stream, destination)` runs without allocating per chunk. Once the block has
+  # ended, every reading method raises IOError.
+  #
+  # Under a Fiber scheduler use #each and #each_line with a block: an external Enumerator
+  # (`each.next`) runs the reads on a different fiber.
+  class ResponseStream
+    include ResponseHead
+
+    @tail: Array[untyped]?
+
+    @peeked: String?
+
+    @eof: bool
+
+    @closed: bool
+
+    @default_charset: String?
+
+    @header_data: String
+
+    @session: Session
+
+    CHUNK_SIZE: Integer
+
+    # @api private
+    def initialize: (Session session, status: Integer, url: String, redirect_count: Integer, header_data: String, ?default_charset: String?) -> void
+    def inspect: () -> String
+
+    # Reads like IO#read. With a length, receives until that many bytes have arrived or the body
+    # ends. Without one, receives the rest of the body.
+    #
+    # @param length [Integer, nil] how many bytes to read, nil for the rest of the body
+    # @param outbuf [String, nil] a String to fill in place instead of allocating one
+    # @return [String, nil] binary String; with a length, nil at the end of the body; without one, "" there
+    # @raise [IOError] when the stream is closed
+    def read: (?Integer? length, ?String? outbuf) -> String?
+
+    # Reads like IO#readpartial: returns as soon as some bytes have arrived, at most `maxlen`.
+    #
+    # @param maxlen [Integer] most bytes to return
+    # @param outbuf [String, nil] a String to fill in place instead of allocating one
+    # @return [String] binary String
+    # @raise [EOFError] at the end of the body
+    # @raise [IOError] when the stream is closed
+    def readpartial: (Integer maxlen, ?String? outbuf) -> String
+
+    # Yields the body in chunks of whatever size libcurl delivers them, each a new binary String,
+    # so collecting them is safe.
+    #
+    # @yieldparam chunk [String]
+    # @return [self, Enumerator] self, or an Enumerator without a block
+    # @raise [IOError] when the stream is closed
+    def each: () { (String chunk) -> void } -> self
+            | () -> Enumerator[String, self]
+
+    # Yields the body line by line, each line with its "\n" and binary. A last line without
+    # one is yielded when the body ends.
+    #
+    # @yieldparam line [String]
+    # @return [self, Enumerator] self, or an Enumerator without a block
+    # @raise [IOError] when the stream is closed
+    def each_line: () { (String line) -> void } -> self
+                 | () -> Enumerator[String, self]
+
+    # Receives the rest of the body and throws it away, so that the connection can be reused.
+    # Bounded by the same read_timeout, download_byte_limit and interrupts as any read.
+    #
+    # @return [Integer] how many bytes were discarded, 0 at the end of the body
+    # @raise [IOError] when the stream is closed
+    def drain!: () -> Integer
+
+    # Tells whether the body has ended. Like IO#eof?, this waits for the next bytes when none
+    # have arrived yet.
+    #
+    # @return [Boolean]
+    # @raise [IOError] when the stream is closed
+    def eof?: () -> bool
+
+    alias eof eof?
+
+    # Ends the transfer. When the body has not been received to its end, its connection is
+    # closed rather than reused. Called by Session#stream when the block ends; idempotent.
+    #
+    # @return [nil]
+    def close: () -> nil
+
+    # @return [Boolean] whether the stream has been closed
+    def closed?: () -> bool
+
+    private
+
+    attr_reader header_data: String
+    def ensure_open!: () -> void
+
+    # Places up to `maxlen` bytes in `buf` after its first `kept` bytes, returns how many or nil at the end
+    def receive: (Integer? maxlen, String buf, Integer kept) -> Integer?
+
+    # The bytes #eof? had to read ahead
+    def receive_peeked: (Integer? maxlen, String buf, Integer kept) -> Integer
+    def finish: () -> void
+    def receipt: () -> TransferStats
+  end
+end

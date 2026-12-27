@@ -1,0 +1,234 @@
+# Generated from lib/patron/request.rb with RBS::Inline
+
+module Patron
+  # Represents the information necessary for an HTTP request. A data object with
+  # validation in the setters, built by Session#build_request or by hand. A Request
+  # can be reused: the extension reads its attributes once when the request starts,
+  # so changing the URL and sending it again is fine.
+  class Request
+    ATTRIBUTES: Array[Symbol]
+
+    # The two ways to name the CAs to trust, see Session#cert_store
+    LIBCURL_CA_ATTRIBUTES: Array[Symbol]
+
+    # Any HTTP token works as a verb; the ones libcurl does not know natively are sent as custom requests
+    ACTION_RE: ::Regexp
+
+    # Attributes without validation of their own
+    attr_accessor url: String?
+
+    attr_accessor username: String?
+
+    attr_accessor password: String?
+
+    attr_accessor file_name: String?
+
+    attr_accessor proxy: String?
+
+    attr_accessor no_proxy: String?
+
+    attr_accessor ssl_version: String?
+
+    attr_accessor http_version: String?
+
+    attr_accessor ssl_key_password: String?
+
+    attr_accessor proxy_type: Integer?
+
+    attr_accessor dns_cache_timeout: Integer?
+
+    attr_accessor download_byte_limit: Integer?
+
+    attr_accessor low_speed_time: Integer?
+
+    attr_accessor low_speed_limit: Integer?
+
+    attr_accessor insecure: bool?
+
+    attr_accessor ignore_content_length: bool?
+
+    attr_accessor multipart: bool?
+
+    attr_accessor automatic_content_encoding: bool?
+
+    attr_accessor force_ipv4: bool?
+
+    attr_accessor verify_hostname: bool?
+
+    attr_accessor ssl_cert: (String | Pathname)?
+
+    attr_accessor ssl_key: (String | Pathname)?
+
+    attr_accessor ssl_cert_type: (String | Symbol)?
+
+    # Anything that responds to `call(dltotal, dlnow, ultotal, ulnow)`
+    attr_accessor progress_callback: untyped
+
+    attr_reader action: Symbol
+
+    attr_reader headers: Hash[untyped, untyped]
+
+    attr_reader timeout: Float?
+
+    attr_reader connect_timeout: Float?
+
+    attr_reader read_timeout: Float?
+
+    attr_reader max_redirects: Integer
+
+    attr_reader auth_type: Integer
+
+    attr_reader buffer_size: Integer?
+
+    attr_reader upload_data: untyped
+
+    attr_reader cert_bundle_path: (String | Pathname)?
+
+    attr_reader cert_directory_path: (String | Pathname)?
+
+    attr_reader cert_bundle: String?
+
+    attr_reader client_cert: String?
+
+    attr_reader client_key: String?
+
+    attr_reader ciphers: String?
+
+    attr_reader cert_store: OpenSSL::X509::Store?
+
+    # Defaults to a GET with no timeouts and unlimited redirects. Attributes may be given as
+    # keywords; `action` and `multipart` are applied first since `upload_data=` depends on them.
+    #
+    # @param attributes [Hash] attribute values by name
+    def initialize: (**untyped attributes) -> void
+
+    # @param path [String, Pathname, nil] the path to a PEM file of CA certificates (`CURLOPT_CAINFO`)
+    def cert_bundle_path=: ((String | Pathname)? path) -> void
+
+    # @param path [String, Pathname, nil] the path to a directory of hashed CA certificates (`CURLOPT_CAPATH`)
+    def cert_directory_path=: ((String | Pathname)? path) -> void
+
+    # @param pem [String, nil] the PEM text of one or more CA certificates (`CURLOPT_CAINFO_BLOB`)
+    def cert_bundle=: (String? pem) -> void
+
+    # @param store [OpenSSL::X509::Store, nil] the store to verify every connection of the request with
+    # @raise [TypeError] for anything but a store
+    def cert_store=: (OpenSSL::X509::Store? store) -> void
+
+    # @param certificate [String, nil] PEM text, or PKCS#12 bytes with #ssl_cert_type "P12" (`CURLOPT_SSLCERT_BLOB`)
+    def client_cert=: (String? certificate) -> void
+
+    # @param key [String, nil] the PEM text of the private key (`CURLOPT_SSLKEY_BLOB`)
+    def client_key=: (String? key) -> void
+
+    # @api private
+    # @raise [ArgumentError] when the attributes name the CAs to trust both ways
+    def self.check_one_way_to_trust_cas: (Hash[Symbol, untyped] attributes) -> void
+
+    # Set the type of authentication to use for this request.
+    #
+    # @param type [String, Symbol, Integer] `:basic`, `:digest`, `:any`, or a `Request::Auth*` constant
+    def auth_type=: (String | Symbol | Integer | nil type) -> void
+
+    # Sets the request body. A Hash is form-encoded, unless the request is multipart, in which
+    # case libcurl composes the body from it. An object that responds to `to_path` (a File, a
+    # Tempfile) is uploaded from the file it names. An object that responds to `readpartial` or
+    # `read` (a StringIO, an `IO.pipe` reader, a `Zlib::GzipReader`) is streamed: libcurl calls
+    # `readpartial(length, buffer)` until it raises EOFError, or, when the object has no
+    # `readpartial`, `read(length, buffer)` until it returns nil. `readpartial` sends whatever a
+    # pipe or a socket has so far, where `read` waits for the full length. The body length comes
+    # from `size` when it has one, then from a `Content-Length` header, and otherwise the body is
+    # sent with chunked transfer-encoding. When the body has to be sent again (a 307/308 redirect,
+    # say) the object is rewound with `seek` or `rewind`; one that cannot be rewound fails the
+    # request with a Patron::Error. Anything else is sent as its `to_s`.
+    #
+    # @param data [Hash, #to_path, #read, #to_s, nil]
+    def upload_data=: (untyped data) -> void
+
+    # Sets the HTTP verb. Any HTTP token is accepted and sent as it is named, in upper case: GET,
+    # HEAD, POST, PUT, PATCH, DELETE, OPTIONS, TRACE, QUERY, and the WebDAV ones (PROPFIND,
+    # MKCOL, COPY, MOVE, LOCK...) alike. Every verb can carry a body except HEAD and TRACE, which
+    # raise an ArgumentError when given one. POST, PUT and PATCH require a body.
+    #
+    # @param action [Symbol, String]
+    def action=: (Symbol | String action) -> void
+
+    # @param seconds [Numeric, nil] transfer timeout, fractional seconds allowed, 0 or nil to disable
+    def timeout=: ((Integer | Float)? seconds) -> void
+
+    # @param seconds [Numeric, nil] connect timeout, fractional seconds allowed, 0 or nil to disable
+    def connect_timeout=: ((Integer | Float)? seconds) -> void
+
+    # Sets how long to wait for the next piece of the response, counted from the previous one
+    # (or from when the connection is up), as opposed to #timeout which bounds the whole transfer.
+    # Connecting, a redirect's next hop included, is left to #connect_timeout.
+    # Exceeding it raises Patron::TimeoutError.
+    #
+    # @param seconds [#to_f, nil] fractional seconds allowed, nil for no limit
+    # @raise [ArgumentError] when zero or negative
+    def read_timeout=: ((Integer | Float)? seconds) -> void
+
+    # @param count [Integer] -1 for unlimited, 0 to not follow redirects
+    def max_redirects=: (Integer count) -> void
+
+    # @param new_headers [Hash] replaces the headers set so far
+    # Sets the headers to send. Names that differ only in case are one header, so the last of them
+    # wins, under its own spelling - that is how a request header replaces a Session one. A CR, LF or
+    # NUL in a name or a value raises an ArgumentError, since libcurl would send what follows a line
+    # break as a header of its own.
+    #
+    # @param new_headers [Hash] header name => value, both turned into Strings with `to_s`
+    def headers=: (Hash[untyped, untyped] new_headers) -> void
+
+    # @param list [String, Array<String>, nil] the TLS cipher suites to allow, see Session#ciphers. An Array
+    #   is joined with colons, as OpenSSL::SSL::SSLContext#ciphers= does
+    def ciphers=: (String | Array[String] | nil list) -> void
+
+    # @param size [Integer, nil] the receive buffer size libcurl should use, nil for its default
+    def buffer_size=: (Integer? size) -> void
+
+    # @return [String, nil] the "user:password" pair for HTTP authentication, or nil when either is missing
+    def credentials: () -> String?
+
+    # @return [String] the HTTP verb in upper case
+    def action_name: () -> String
+
+    # @return [Hash{Symbol => Object}] every attribute by name
+    def to_h: () -> Hash[Symbol, untyped]
+
+    # Secrets are left out, so that a Request in a log or an exception message does not give them away
+    SECRET_ATTRIBUTES: Array[Symbol]
+
+    # Headers whose values are credentials
+    SECRET_HEADERS: Array[String]
+
+    # Attributes holding a URL that may carry a user name and password
+    URL_ATTRIBUTES: Array[Symbol]
+
+    REDACTED: ::String
+
+    # @return [String] the attributes that are set, with the secrets among them redacted
+    def inspect: () -> String
+
+    # @api private
+    # @return [String] the value as #inspect shows it, the secrets in it redacted: secret attributes as
+    #   a whole, credential headers, and the password in a URL (or the user, when there is no password)
+    def self.inspect_attribute: (Symbol name, untyped value) -> String
+
+    # @return [Boolean] whether the other request is configured identically
+    def eql?: (Object other) -> bool
+
+    alias == eql?
+    def hash: () -> Integer
+
+    # @return [Hash] every attribute, so that Marshal round-trips are complete
+    def marshal_dump: () -> Hash[Symbol, untyped]
+
+    # @param attributes [Hash]
+    def marshal_load: (Hash[Symbol, untyped] attributes) -> void
+
+    private
+    def trusted_ca_source: (untyped value) -> untyped
+    def validate_timeout: ((Integer | Float)? seconds) -> Float?
+  end
+end

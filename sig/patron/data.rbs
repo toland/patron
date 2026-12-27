@@ -1,0 +1,31 @@
+# The Data classes, whose members rbs-inline can only type with comments Sorbet would take for
+# assertions
+
+module Patron
+  module HeaderParser
+    class SingleResponseHeaders < Data
+      attr_reader status_line: String
+      attr_reader headers: Array[String]
+
+      def self.new: (String status_line, Array[String] headers) -> instance
+                  | (status_line: String, headers: Array[String]) -> instance
+
+      def self.members: () -> [:status_line, :headers]
+      def members: () -> [:status_line, :headers]
+    end
+  end
+
+  class SSEClient
+    class Event < Data
+      attr_reader type: String
+      attr_reader data: String
+      attr_reader id: String?
+
+      def self.new: (String type, String data, String? id) -> instance
+                  | (type: String, data: String, id: String?) -> instance
+
+      def self.members: () -> [:type, :data, :id]
+      def members: () -> [:type, :data, :id]
+    end
+  end
+end
