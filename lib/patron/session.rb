@@ -1,3 +1,4 @@
+# typed: true
 # frozen_string_literal: true
 
 require 'uri'
@@ -26,59 +27,75 @@ module Patron
   # performing one on the same Session raises Patron::Error. A Session belongs to the Ractor
   # that created it and cannot be sent to or shared with another one; Requests and Responses can.
   class Session
+    # @rbs @cookie_file_path: String?
+    # @rbs @debug_io: untyped
 
     # @return [Numeric] HTTP connection timeout in seconds. Defaults to 1 second.
+    #: (Integer | Float)?
     attr_accessor :connect_timeout
 
     # @return [Numeric] HTTP transaction timeout in seconds. Defaults to 5 seconds.
+    #: (Integer | Float)?
     attr_accessor :timeout
 
     # @return [Integer] DNS cache timeout in seconds. Defaults to 60 seconds. Set to 0 for no cache, or to -1 for indefinite caching.
+    #: Integer?
     attr_accessor :dns_cache_timeout
 
     # Maximum number of redirects to follow
     # Set to 0 to disable and -1 to follow all redirects. Defaults to 5.
     # @return [Integer]
+    #: Integer?
     attr_accessor :max_redirects
 
     # @return [String] The URL to prepend to all requests.
+    #: String?
     attr_accessor :base_url
 
     # Username for http authentication
     # @return [String,nil] the HTTP basic auth username
+    #: String?
     attr_accessor :username
 
     # Password for http authentication
     # @return [String,nil] the HTTP basic auth password
+    #: String?
     attr_accessor :password
 
     # @return [String] Proxy URL in cURL format ('hostname:8080')
+    #: String?
     attr_accessor :proxy
 
     # @return [Integer] Proxy type (default is HTTP)
     # @see Patron::ProxyType
+    #: Integer?
     attr_accessor :proxy_type
 
     # @return [String, nil] the hosts to reach without the proxy, comma-separated, in the NO_PROXY
     #   format libcurl understands ("example.com,.internal,10.0.0.0/8", or "*" for all of them). nil, the
     #   default, has libcurl read NO_PROXY or no_proxy from the environment, even for a proxy set here;
     #   an empty String uses the proxy for every host whatever the environment says
+    #: String?
     attr_accessor :no_proxy
 
     # @return [Hash] headers used in all requests.
+    #: Hash[untyped, untyped]
     attr_accessor :headers
 
     # @return [Symbol] the authentication type for the request (`:basic`, `:digest` or `:any`).
     # @see Patron::Request#auth_type
+    #: (Symbol | String | Integer)?
     attr_accessor :auth_type
 
     # @return [Boolean] `true` if SSL certificate verification is disabled.
     # Please consider twice before using this option..
+    #: bool?
     attr_accessor :insecure
 
     # @return [String] the SSL version for the requests, or nil if all versions are permitted.
     # The supported values are the keys of Patron::Request::SSL_VERSIONS:
     # "TLSv1", "TLSv1_0", "TLSv1_1", "TLSv1_2" and "TLSv1_3".
+    #: String?
     attr_accessor :ssl_version
 
     # @return [String, Array<String>, nil] the TLS cipher suites to allow, in the format libcurl's TLS
@@ -86,11 +103,13 @@ module Patron
     #   OpenSSL::SSL::SSLContext#ciphers=. An Array is joined with colons. nil leaves the backend's
     #   defaults. With OpenSSL these are the TLS 1.2 and older suites; TLS 1.3 has suites of its own,
     #   which this does not change (libcurl's `CURLOPT_SSL_CIPHER_LIST`)
+    #: (String | Array[String])?
     attr_accessor :ciphers
 
     # @return [String] the HTTP version for the requests, or "None" if libcurl is to choose permitted versions.
     # The supported values are the keys of Patron::Request::HTTP_VERSIONS: "None", "HTTPv1_0", "HTTPv1_1",
     # "HTTPv2_0", "HTTPv2_TLS", "HTTPv2_PRIOR", "HTTPv3" and (with libcurl 7.88+) "HTTPv3_ONLY".
+    #: String?
     attr_accessor :http_version
 
     # @!group Trusted CAs
@@ -115,6 +134,7 @@ module Patron
     # the system's trust settings whatever it is given.
     #
     # @return [String, Pathname, nil] the path, or `nil` for the libcurl default
+    #: (String | Pathname)?
     attr_reader :cert_bundle_path
 
     # The path to a directory of CA certificates in PEM, each named by the hash of its subject (as
@@ -126,6 +146,7 @@ module Patron
     # TLS backend supports it (OpenSSL does).
     #
     # @return [String, Pathname, nil] the path, or `nil` for none
+    #: (String | Pathname)?
     attr_reader :cert_directory_path
 
     # The CA certificates themselves, as the PEM text of one or more certificates one after the
@@ -140,6 +161,7 @@ module Patron
     # Clears #cert_store. For a path to the PEM file use #cert_bundle_path.
     #
     # @return [String, nil] the PEM text, or `nil` for none
+    #: String?
     attr_reader :cert_bundle
 
     # An OpenSSL::X509::Store to verify servers with, for when the CAs are not to be had as files or
@@ -164,11 +186,13 @@ module Patron
     # and #cert_bundle.
     #
     # @return [OpenSSL::X509::Store, nil] the store, or `nil` for none
+    #: OpenSSL::X509::Store?
     attr_reader :cert_store
 
     # @param path [String, Pathname, nil] the path to a PEM file of CA certificates. Clears #cert_store unless nil
     # @raise [ArgumentError] for PEM text, which goes to #cert_bundle=
     # @raise [TypeError] for an OpenSSL::X509::Store, which goes to #cert_store=
+    #: ((String | Pathname)? path) -> void
     def cert_bundle_path=(path)
       @cert_bundle_path = trusted_ca_source(TLSChecks.ca_path(:cert_bundle_path, path))
     end
@@ -177,6 +201,7 @@ module Patron
     #   #cert_store unless nil
     # @raise [ArgumentError] for PEM text, which goes to #cert_bundle=
     # @raise [TypeError] for an OpenSSL::X509::Store, which goes to #cert_store=
+    #: ((String | Pathname)? path) -> void
     def cert_directory_path=(path)
       @cert_directory_path = trusted_ca_source(TLSChecks.ca_path(:cert_directory_path, path))
     end
@@ -185,6 +210,7 @@ module Patron
     # @raise [ArgumentError] for a Pathname, or a String with no PEM certificate in it - a path (which goes to
     #   #cert_bundle_path= or #cert_directory_path=), DER or anything else
     # @raise [TypeError] for anything but a String or a Pathname, such as an OpenSSL::X509::Store
+    #: (String? pem) -> void
     def cert_bundle=(pem)
       @cert_bundle = trusted_ca_source(TLSChecks.cert_bundle(pem))
     end
@@ -192,6 +218,7 @@ module Patron
     # @param store [OpenSSL::X509::Store, nil] clears #cert_bundle_path, #cert_directory_path and #cert_bundle
     #   unless nil
     # @raise [TypeError] for anything but a store
+    #: (OpenSSL::X509::Store? store) -> void
     def cert_store=(store)
       TLSChecks.cert_store(store)
       @cert_bundle_path = @cert_directory_path = @cert_bundle = nil unless store.nil?
@@ -209,6 +236,7 @@ module Patron
     # itself, `false` has it skip that check the same way.
     #
     # @return [Boolean, nil] `nil` (the default) and `true` verify the name, `false` does not
+    #: bool?
     attr_accessor :verify_hostname
 
     # @!group Client certificate
@@ -225,6 +253,7 @@ module Patron
     # libcurl's `CURLOPT_SSLCERT`. To give the certificate itself rather than a path, use #client_cert.
     #
     # @return [String, Pathname, nil] the path, or `nil` for no client certificate
+    #: (String | Pathname)?
     attr_accessor :ssl_cert
 
     # The form the client certificate is in, whether given as #ssl_cert or #client_cert: "PEM" (the
@@ -235,6 +264,7 @@ module Patron
     # libcurl's `CURLOPT_SSLCERTTYPE`.
     #
     # @return [String, Symbol, nil] the type, or `nil` for PEM
+    #: (String | Symbol)?
     attr_accessor :ssl_cert_type
 
     # The path to the PEM private key for the client certificate, when it is not in the certificate
@@ -245,6 +275,7 @@ module Patron
     # libcurl's `CURLOPT_SSLKEY`. To give the key itself rather than a path, use #client_key.
     #
     # @return [String, Pathname, nil] the path, or `nil`
+    #: (String | Pathname)?
     attr_accessor :ssl_key
 
     # The password for an encrypted client key, wherever it is: #ssl_key, #client_key, or inside a
@@ -255,6 +286,7 @@ module Patron
     # libcurl's `CURLOPT_KEYPASSWD`.
     #
     # @return [String, nil] the password, or `nil` for an unencrypted key
+    #: String?
     attr_accessor :ssl_key_password
 
     # The client certificate itself rather than a path to it: PEM text, or the bytes of a PKCS#12
@@ -267,6 +299,7 @@ module Patron
     # Takes the place of #ssl_cert; for a path use that.
     #
     # @return [String, nil] the certificate, or `nil`
+    #: String?
     attr_reader :client_cert
 
     # The private key for the client certificate itself rather than a path to it, as PEM text, when
@@ -278,11 +311,13 @@ module Patron
     # Takes the place of #ssl_key; for a path use that.
     #
     # @return [String, nil] the key, or `nil`
+    #: String?
     attr_reader :client_key
 
     # @param certificate [String, nil] PEM text, or PKCS#12 bytes with #ssl_cert_type "P12"
     # @raise [ArgumentError] for a Pathname, or a String naming an existing file: paths go to #ssl_cert=
     # @raise [TypeError] for anything else but a String
+    #: (String? certificate) -> void
     def client_cert=(certificate)
       @client_cert = TLSChecks.client_credential(:client_cert, certificate)
     end
@@ -290,17 +325,20 @@ module Patron
     # @param key [String, nil] PEM text
     # @raise [ArgumentError] for a Pathname, or a String naming an existing file: paths go to #ssl_key=
     # @raise [TypeError] for anything else but a String
+    #: (String? key) -> void
     def client_key=(key)
       @client_key = TLSChecks.client_credential(:client_key, key)
     end
     # @!endgroup
 
     # @return [Boolean] whether Content-Range and Content-Length headers should be ignored
+    #: bool?
     attr_accessor :ignore_content_length
 
     # @return [Integer, nil]
     # Set the buffer size for this request. This option will
     # only be set if buffer_size is non-nil
+    #: Integer?
     attr_accessor :buffer_size
 
     # @return [String, nil]
@@ -308,26 +346,32 @@ module Patron
     # is an acceptable argument for `Encoding.find()` in Ruby. The variable will only be used if the
     # response does not specify a charset in it's `Content-Type` header already, if it does that charset
     # will take precedence.
+    #: String?
     attr_accessor :default_response_charset
 
     # @return [Boolean] Force curl to use IPv4
+    #: bool?
     attr_accessor :force_ipv4
 
     # @return [Boolean] Support automatic Content-Encoding decompression and set liberal Accept-Encoding headers
+    #: bool?
     attr_accessor :automatic_content_encoding
 
     # @return [Integer, nil] the maximum number of bytes to download. If it is set to nil
     #    (default) no limit will be applied. Exceeding it raises Patron::DownloadLimitExceeded.
+    #: Integer?
     attr_accessor :download_byte_limit
 
     # @return [Integer, nil] the time in number seconds that the transfer speed should be below the
     #     `low_speed_limit` for the library to consider it too slow and abort.
     # @see low_speed_limit
+    #: Integer?
     attr_accessor :low_speed_time
 
     # @return [Integer, nil] the average transfer speed in bytes per second that the transfer should be below
     #    during `low_speed_time` seconds for libcurl to consider it to be too slow and abort.
     # @see low_speed_time
+    #: Integer?
     attr_accessor :low_speed_limit
 
     # @return [Numeric, nil] how long to wait for the next piece of the response, in seconds,
@@ -336,19 +380,24 @@ module Patron
     #    next hop neither (#connect_timeout bounds that), and sending the request body counts as
     #    activity. Defaults to nil, no limit. Exceeding it raises Patron::TimeoutError.
     # @see Patron::Request#read_timeout=
+    #: (Integer | Float)?
     attr_accessor :read_timeout
 
     # @return [#call, nil] callable object that will be called with 4 arguments
     #    during request/response execution - `dltotal`, `dlnow`, `ultotal`, `ulnow`.
     #    All these arguments are in bytes. Returning `false` from the callback aborts the
     #    request with Patron::Aborted.
+    #: untyped
     attr_accessor :progress_callback
 
     # Create a new Session object for performing requests.
     #
     # @param options [Hash] the writable attributes of the Session, by name
     # @yield self
+    # @rbs (**untyped options) ?{ (Session) -> void } -> void
     def initialize(**options, &block)
+      # The signature is not a `#:` one: Tapioca would have sorbet-runtime wrap this method, which it
+      # refuses to do for one that Compat::SessionArguments, prepended, defines as well
       options = Compat.rename_options(options)
       Request.check_one_way_to_trust_cas(options)
       options.each do |attribute, value|
@@ -368,6 +417,7 @@ module Patron
 
     # @return [String] with the passwords, the client key, credential headers and the passwords in
     #   URLs redacted, see Request#inspect
+    #: -> String
     def inspect
       shown = instance_variables.filter_map do |ivar|
         value = instance_variable_get(ivar)
@@ -385,6 +435,7 @@ module Patron
     # @todo the cookie jar and cookie file path options should be split
     # @param file_path[String] path to an existing cookie jar file, or nil to store cookies in memory
     # @return self
+    #: (?String? file_path) -> self
     def handle_cookies(file_path = nil)
       if file_path
         path = Pathname(file_path).expand_path
@@ -399,8 +450,7 @@ module Patron
       end
 
       # libcurl reads the cookie file and, when the path is not empty, also writes the jar back to it
-      @cookie_file_path = path.to_s
-      set_cookie_file(@cookie_file_path)
+      set_cookie_file(@cookie_file_path = path.to_s)
       self
     end
 
@@ -408,6 +458,7 @@ module Patron
     #
     # @param destination [IO, String, nil] an IO to write to, a path to a file to write to, or `nil` for `$stderr`
     # @return self
+    #: (?(IO | String)? destination) -> self
     def enable_debug(destination = nil)
       @debug_io = case destination
       when nil then $stderr
@@ -429,6 +480,7 @@ module Patron
     # @param url[String] the URL to fetch
     # @param headers[Hash] the hash of header keys to values
     # @return [Patron::Response]
+    #: (String url, ?Hash[untyped, untyped] headers) -> Response
     def get(url, headers = {})
       request(:get, url, headers)
     end
@@ -443,6 +495,7 @@ module Patron
     # @param url[String] the URL to fetch
     # @param filename[String] path to the file to save the response body in
     # @return [Patron::Response]
+    #: (String url, String filename, ?Hash[untyped, untyped] headers) -> Response
     def get_file(url, filename, headers = {})
       request(:get, url, headers, file: filename)
     end
@@ -453,6 +506,7 @@ module Patron
     # @param url[String] the URL to fetch
     # @param headers[Hash] the hash of header keys to values
     # @return [Patron::Response]
+    #: (String url, ?Hash[untyped, untyped] headers) -> Response
     def head(url, headers = {})
       request(:head, url, headers)
     end
@@ -465,6 +519,7 @@ module Patron
     # @param url[String] the URL to fetch
     # @param headers[Hash] the hash of header keys to values
     # @return [Patron::Response]
+    #: (String url, ?Hash[untyped, untyped] headers) -> Response
     def delete(url, headers = {})
       request(:delete, url, headers)
     end
@@ -479,6 +534,7 @@ module Patron
     #   the request body from it (see Request#upload_data=)
     # @param headers[Hash] the hash of header keys to values
     # @return [Patron::Response]
+    #: (String url, untyped data, ?Hash[untyped, untyped] headers) -> Response
     def put(url, data, headers = {})
       request(:put, url, headers, data: data)
     end
@@ -493,6 +549,7 @@ module Patron
     #   the request body from it (see Request#upload_data=)
     # @param headers[Hash] the hash of header keys to values
     # @return [Patron::Response]
+    #: (String url, untyped data, ?Hash[untyped, untyped] headers) -> Response
     def patch(url, data, headers = {})
       request(:patch, url, headers, data: data)
     end
@@ -504,6 +561,7 @@ module Patron
     # @param filename[String] path to the file to be uploaded
     # @param headers[Hash] the hash of header keys to values
     # @return [Patron::Response]
+    #: (String url, String filename, ?Hash[untyped, untyped] headers) -> Response
     def put_file(url, filename, headers = {})
       request(:put, url, headers, file: filename)
     end
@@ -518,6 +576,7 @@ module Patron
     #   the request body from it (see Request#upload_data=)
     # @param headers[Hash] the hash of header keys to values
     # @return [Patron::Response]
+    #: (String url, untyped data, ?Hash[untyped, untyped] headers) -> Response
     def post(url, data, headers = {})
       data, headers = form_encode(data, headers)
       request(:post, url, headers, data: data)
@@ -530,6 +589,7 @@ module Patron
     # @param filename[String] path to the file to be uploaded
     # @param headers[Hash] the hash of header keys to values
     # @return [Patron::Response]
+    #: (String url, String filename, ?Hash[untyped, untyped] headers) -> Response
     def post_file(url, filename, headers = {})
       request(:post, url, headers, file: filename)
     end
@@ -542,6 +602,7 @@ module Patron
     # @param filename[String] path to the file to be uploaded
     # @param headers[Hash] the hash of header keys to values
     # @return [Patron::Response]
+    #: (String url, Hash[untyped, untyped] data, String filename, ?Hash[untyped, untyped] headers) -> Response
     def post_multipart(url, data, filename, headers = {})
       request(:post, url, headers, data: data, file: filename, multipart: true)
     end
@@ -553,6 +614,7 @@ module Patron
     # @param dest[String] the URL of the COPY destination
     # @param headers[Hash] the hash of header keys to values
     # @return [Patron::Response]
+    #: (String url, String dest, ?Hash[untyped, untyped] headers) -> Response
     def copy(url, dest, headers = {})
       request(:copy, url, headers.merge('Destination' => dest))
     end
@@ -583,6 +645,7 @@ module Patron
     # @yieldparam stream [Patron::ResponseStream] closed once the block ends
     # @return [Patron::TransferStats] the receipt of the transfer
     # @raise [ArgumentError] without a block
+    #: (Symbol | String action, String url, ?Hash[untyped, untyped] headers, **untyped options) { (ResponseStream) -> void } -> TransferStats
     def stream(action, url, headers = {}, **options, &block)
       raise ArgumentError, "Patron::Session#stream needs a block" unless block
       run_stream(build_request(action, url, headers, **options), &block).__send__(:receipt)
@@ -595,6 +658,7 @@ module Patron
     # @param options[Hash] the same options as #request takes
     # @yieldparam stream [Patron::ResponseStream]
     # @return [Patron::TransferStats]
+    #: (String url, ?Hash[untyped, untyped] headers, **untyped options) { (ResponseStream) -> void } -> TransferStats
     def get_stream(url, headers = {}, **options, &block)
       stream(:get, url, headers, **options, &block)
     end
@@ -607,6 +671,7 @@ module Patron
     # @param options[Hash] the same options as #request takes
     # @yieldparam stream [Patron::ResponseStream]
     # @return [Patron::TransferStats]
+    #: (String url, untyped data, ?Hash[untyped, untyped] headers, **untyped options) { (ResponseStream) -> void } -> TransferStats
     def put_stream(url, data, headers = {}, **options, &block)
       stream(:put, url, headers, **options, data: data, &block)
     end
@@ -619,6 +684,7 @@ module Patron
     # @param options[Hash] the same options as #request takes
     # @yieldparam stream [Patron::ResponseStream]
     # @return [Patron::TransferStats]
+    #: (String url, untyped data, ?Hash[untyped, untyped] headers, **untyped options) { (ResponseStream) -> void } -> TransferStats
     def post_stream(url, data, headers = {}, **options, &block)
       data, headers = form_encode(data, headers)
       stream(:post, url, headers, **options, data: data, &block)
@@ -632,6 +698,7 @@ module Patron
     # @param options[Hash] the same options as #request takes
     # @yieldparam stream [Patron::ResponseStream]
     # @return [Patron::TransferStats]
+    #: (String url, untyped data, ?Hash[untyped, untyped] headers, **untyped options) { (ResponseStream) -> void } -> TransferStats
     def patch_stream(url, data, headers = {}, **options, &block)
       stream(:patch, url, headers, **options, data: data, &block)
     end
@@ -647,6 +714,7 @@ module Patron
     #   `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=)
     # @see Patron::Request
     # @return [Patron::Response]
+    #: (Symbol | String action, String url, ?Hash[untyped, untyped] headers, *untyped positional, **untyped options) -> Response
     def request(action, url, headers = {}, *positional, **options)
       # The 0.x positional options Hash is tolerated here rather than in a prepended module, since
       # sniffer and friends alias_method-chain this method and a prepend would recurse into the alias
@@ -669,6 +737,7 @@ module Patron
     # @param options[Hash] Request attributes that bear on connecting, such as `:proxy`, `:connect_timeout`
     #   or a client certificate. `:data`, `:file`, `:multipart`, `:query` and `:cert_store` are disregarded
     # @return [Array<String>] the certificates in PEM, the server's own first, then whatever intermediates it sent
+    #: (String url, **untyped options) -> Array[String]
     def peer_certificates(url, **options)
       options = options.except(:data, :file, :multipart, :query, :cert_store)
       request = build_request(:get, url, {}, **options)
@@ -687,6 +756,7 @@ module Patron
     #
     # @return [#new]
     # @see Patron::Response#initialize
+    #: -> singleton(Response)
     def response_class
       ::Patron::Response
     end
@@ -701,6 +771,7 @@ module Patron
     #   The CAs to trust, given either way (`:cert_bundle_path`, `:cert_directory_path`, `:cert_bundle`, or
     #   `:cert_store`), replace the Session's, either way; given as `nil` they count as not given
     # @return [Patron::Request] the request that will be passed to ++handle_request++
+    #: (Symbol | String action, String url, ?Hash[untyped, untyped] headers, **untyped options) -> Request
     def build_request(action, url, headers = {}, **options)
       # Without an empty Expect header uploads wait for a "100 Continue" that may never come
       headers = { 'Expect' => '' }.merge(self.headers).merge(headers)
@@ -733,12 +804,13 @@ module Patron
       cert_bundle_path ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
       download_byte_limit progress_callback read_timeout cert_directory_path verify_hostname client_cert client_key
       cert_bundle cert_store ciphers
-    ].freeze
+    ].freeze #: Array[Symbol]
     private_constant :REQUEST_ATTRIBUTES_FROM_SESSION
 
-    CA_OPTIONS = [*Request::LIBCURL_CA_ATTRIBUTES, :cert_store].freeze
+    CA_OPTIONS = [*Request::LIBCURL_CA_ATTRIBUTES, :cert_store].freeze #: Array[Symbol]
     private_constant :CA_OPTIONS
 
+    #: (untyped value) -> untyped
     def trusted_ca_source(value)
       @cert_store = nil unless value.nil?
       value
@@ -747,7 +819,8 @@ module Patron
     # The ensure is what aborts the transfer on break, return, raise, Thread#kill or Task#stop.
     # A transfer_start that raised has cleaned up after itself - and when it raised because
     # a stream is already open in this very fiber, transfer_finish would end that one
-    def run_stream(request)
+    #: (Request request) { (ResponseStream) -> void } -> ResponseStream
+    def run_stream(request, &)
       head = stream = nil
       begin
         head = transfer_start(request)
@@ -755,6 +828,7 @@ module Patron
         stream = ResponseStream.new(self, status: status, url: effective_url, redirect_count: redirect_count,
                                     header_data: header_data, default_charset: default_response_charset)
         yield stream
+        stream
       ensure
         if stream
           stream.__send__(:finish)
@@ -762,9 +836,9 @@ module Patron
           transfer_finish
         end
       end
-      stream
     end
 
+    #: (Request request, String path) -> Response
     def download(request, path)
       File.open(path, "wb") do |file|
         stream = run_stream(request) { |s| IO.copy_stream(s, file) }
@@ -775,12 +849,14 @@ module Patron
       end
     end
 
+    #: (untyped data, Hash[untyped, untyped] headers) -> [untyped, Hash[untyped, untyped]]
     def form_encode(data, headers)
       return [data, headers] unless data.is_a?(Hash)
       encoded = data.map { |k, v| urlencode(k.to_s) + '=' + urlencode(v.to_s) }.join('&')
       [encoded, headers.merge('Content-Type' => 'application/x-www-form-urlencoded')]
     end
 
+    #: (untyped url, untyped query) -> String
     def build_url(url, query)
       base_url = self.base_url.to_s
       url = url.to_s
@@ -800,8 +876,11 @@ module Patron
     end
 
     # Called from the C extension after a fork, when the libcurl handles had to be recreated
+    #: -> void
     def reapply_base_options
-      set_cookie_file(@cookie_file_path) if @cookie_file_path
+      if (cookie_file_path = @cookie_file_path)
+        set_cookie_file(cookie_file_path)
+      end
       set_debug_io(@debug_io) if @debug_io
     end
   end

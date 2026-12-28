@@ -2,6 +2,12 @@
 
 * Fix: the values of a Hash given as `:query` were not escaped. `{ q: "a&b" }` was sent as `q=a&b`, and a
   `+` was read as a space. Values that were escaped by hand to avoid this are escaped twice now
+* Type signatures for Steep and Sorbet, written as RBS comments in `lib/`. The gem ships `sig/` (RBS)
+  and `rbi/patron.rbi`, which Tapioca merges into the RBI it makes from the comments. See "Type checking"
+  in the README
+* Fix: a response whose Content-Type named the charset "internal" raised a TypeError from `decoded_body`
+  and `body_decodable?`, since `Encoding.find("internal")` is nil while `Encoding.default_internal` is
+  unset. It is an invalid charset now, like any other name Ruby does not know
 
 ### 1.3.0
 

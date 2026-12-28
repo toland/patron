@@ -1,10 +1,12 @@
+# typed: true
 # frozen_string_literal: true
 
 module Patron
   module Util
-    extend self
+    module_function
 
     # Flattens a (possibly nested) Hash into "key[sub]=value" pairs, Rack style
+    #: (Hash[untyped, untyped] hash, ?bool escape_values, ?String? prefix, ?Array[String] pairs) -> Array[String]
     def build_query_pairs_from_hash(hash, escape_values = false, prefix = nil, pairs = [])
       hash.each_pair do |k, v|
         key = prefix ? "#{prefix}[#{k}]" : k.to_s
@@ -18,6 +20,7 @@ module Patron
       pairs
     end
 
+    #: (Hash[untyped, untyped] hash, ?bool escape_values) -> String
     def build_query_string_from_hash(hash, escape_values = false)
       build_query_pairs_from_hash(hash, escape_values).join('&')
     end

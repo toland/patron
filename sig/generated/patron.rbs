@@ -1,0 +1,11 @@
+# Generated from lib/patron.rb with RBS::Inline
+
+module Patron
+  # @return [String] the version of the gem
+  def self.version: () -> String
+
+  # @return [String] the default User-Agent header value
+  def self.user_agent_string: () -> String
+
+  USER_AGENT_STRING: String
+end

@@ -1,0 +1,19 @@
+# The old names of renamed attributes, which Compat::RenamedAttributes makes with module_eval.
+# Each warns once that it is deprecated
+
+module Patron
+  module Compat
+    module RenamedAttributes
+      def cacert: () -> (String | Pathname)?
+      def cacert=: ((String | Pathname)? path) -> void
+    end
+  end
+
+  class Session
+    include Compat::RenamedAttributes
+  end
+
+  class Request
+    include Compat::RenamedAttributes
+  end
+end

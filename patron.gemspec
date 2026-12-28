@@ -23,7 +23,7 @@ Gem::Specification.new do |spec|
 
   spec.required_ruby_version = ">= 3.3"
 
-  spec.files = Dir["lib/**/*.rb", "ext/**/*.{c,h,rb}"] + %w[README.md CHANGELOG.md LICENSE]
+  spec.files = Dir["lib/**/*.rb", "ext/**/*.{c,h,rb}", "sig/**/*.{rbs,yaml}", "rbi/**/*.rbi"] + %w[README.md CHANGELOG.md LICENSE]
   spec.require_paths = ["lib"]
   spec.extensions = ["ext/patron/extconf.rb"]
 end

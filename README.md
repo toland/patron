@@ -437,6 +437,33 @@ and to write straight into Ruby Strings from inside libcurl. Whenever libcurl ha
 for the network, Patron releases the GVL (`curl_multi_poll`), so other Ruby threads run in parallel with
 the transfer, and that wait is what Ruby interrupts when it needs the thread back.
 
+## Type checking
+
+The gem ships type signatures for both Steep and Sorbet.
+
+* **Steep and RBS**: the signatures are in `sig/`. List the gem in your `rbs_collection.yaml` and
+  `rbs collection install` picks them up, along with the stdlib libraries they use.
+* **Sorbet**: `tapioca gem patron` (Tapioca 0.20 or newer) makes the RBI from the signatures in the
+  source and merges in `rbi/patron.rbi`, which covers what the C extension defines.
+
+The signatures are written once, as RBS comments in `lib/` in the dialect Sorbet reads: `#:` above a
+method or an `attr_*`, with `#|` for the continuation lines of a long one. `sig/generated/` is made from
+them, so after changing a signature run
+
+    $ bundle exec script/generate_rbs
+
+and commit what changed (`rake release` does it too, before it builds the gem). A few things are written by hand, for one checker only:
+
+* `sig/patron/` and `rbi/patron.rbi`: the methods and constants of the C extension, the members of the
+  `Data` classes, and the deprecated `cacert` readers and writers
+* `# @rbs` comments in `lib/`, which Sorbet does not read: overloads, and the one signature that Tapioca
+  must not see (`Session#initialize`, see the comment in it). Sorbet gets those from `rbi/patron.rbi`
+
+The two checkers want different things from an assertion, so there are none: where a value is known
+not to be nil, the code says so in a way both can follow (a local instead of an instance variable,
+`Array#fetch`, `String#to_s` on a `String?`). `bundle exec rake types` runs what CI runs: the
+`sig/generated/` check, `rbs validate`, Steep and Sorbet.
+
 ## Requirements
 
 Patron 1.0 and up requires Ruby 3.3 or newer and libcurl 7.81.0 or newer (Ubuntu 22.04 and up,

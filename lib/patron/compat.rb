@@ -1,3 +1,4 @@
+# typed: true
 # frozen_string_literal: true
 
 # The positional-argument forms of the 0.x API, kept so that webmock's adapter and sniffer's
@@ -12,15 +13,17 @@
 module Patron
   module Compat
     # The old name of each renamed attribute, with its new one
-    RENAMED_ATTRIBUTES = { cacert: :cert_bundle_path }.freeze
+    RENAMED_ATTRIBUTES = { cacert: :cert_bundle_path }.freeze #: Hash[Symbol, Symbol]
 
-    PATRON_LIB = "#{__dir__}/".freeze
+    PATRON_LIB = "#{__dir__}/".freeze #: String
     private_constant :PATRON_LIB
 
     # Kept per Ractor since a non-main Ractor may not touch module state, so each Ractor warns once
+    #: -> Hash[untyped, bool]
     def self.warned = Ractor.current[:patron_compat_warned] ||= {}
 
     # uplevel counts frames up to the user's call site: deprecated -> shim method -> caller
+    #: (String form, String replacement, ?uplevel: Integer) -> void
     def self.deprecated(form, replacement, uplevel: 2)
       return if warned[form]
       warned[form] = true
@@ -29,17 +32,19 @@ module Patron
 
     # A renamed attribute is reached through Session and Request from several places, so the warning
     # names the first frame outside of Patron rather than a fixed number of frames up
+    #: (Symbol old_name) -> Symbol
     def self.renamed(old_name)
       new_name = RENAMED_ATTRIBUTES.fetch(old_name)
       return new_name if warned[old_name]
       warned[old_name] = true
-      uplevel = caller_locations(0).index { |location| !location.path.start_with?(PATRON_LIB) }
+      uplevel = caller_locations(0)&.index { |location| !location.path.to_s.start_with?(PATRON_LIB) }
       warn "Patron: #{old_name} is deprecated, use #{new_name} instead", uplevel: uplevel || 0
       new_name
     end
 
     # @return [Hash] the options with renamed attributes given under their new names
     # @raise [ArgumentError] when an attribute is given under both its names
+    #: (Hash[Symbol, untyped] options) -> Hash[Symbol, untyped]
     def self.rename_options(options)
       return options unless RENAMED_ATTRIBUTES.any? { |old_name, _| options.key?(old_name) }
 
@@ -66,6 +71,7 @@ module Patron
     # Session.new(hash). The request(action, url, headers, options_hash) form is handled in
     # Session#request itself, see the comment there
     module SessionArguments
+      #: (*untyped positional, **untyped options) ?{ (Session) -> void } -> void
       def initialize(*positional, **options, &block)
         options = Compat.hash_to_keywords("Patron::Session.new with a Hash", positional, options)
         super(**options, &block)
@@ -74,8 +80,9 @@ module Patron
 
     # Response.new(url, status, redirect_count, header_data, body, default_charset = nil)
     module ResponseArguments
-      POSITIONAL = %i[url status redirect_count header_data body default_charset].freeze
+      POSITIONAL = %i[url status redirect_count header_data body default_charset].freeze #: Array[Symbol]
 
+      #: (*untyped positional, **untyped keywords) -> Response
       def new(*positional, **keywords)
         return super(**keywords) if positional.empty?
 
@@ -87,6 +94,7 @@ module Patron
       end
     end
 
+    #: (String form, Array[untyped] positional, Hash[Symbol, untyped] keywords) -> Hash[Symbol, untyped]
     def self.hash_to_keywords(form, positional, keywords)
       return keywords if positional.empty?
       unless positional.size == 1 && positional.first.is_a?(Hash)

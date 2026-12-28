@@ -1,3 +1,4 @@
+# typed: true
 # frozen_string_literal: true
 
 module Patron
@@ -5,6 +6,7 @@ module Patron
   # Base class for Patron exceptions.
   class Error < StandardError
     # @return [Integer, nil] the CURLcode libcurl reported, when the error came from a transfer
+    #: Integer?
     attr_reader :curl_code
   end
 

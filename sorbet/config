@@ -1,0 +1,6 @@
+--dir=lib
+--dir=rbi
+--dir=sorbet/rbi
+--parser=prism
+--enable-experimental-rbs-comments
+--suppress-error-code=7006

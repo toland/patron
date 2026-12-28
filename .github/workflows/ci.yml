@@ -258,3 +258,27 @@ jobs:
     - name: YARD
       run: bundle exec yard --fail-on-warning
       continue-on-error: true
+
+  types:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    name: Type signatures (Steep, Sorbet, RBS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install libcurl
+      run: |
+        sudo apt-get update
+        sudo apt-get -y install libcurl4-openssl-dev
+    - uses: ruby/setup-ruby@v1
+      with:
+        ruby-version: "3.4"
+        bundler-cache: true
+    - name: sig/generated is up to date
+      run: bundle exec script/generate_rbs --check
+    - name: RBS
+      run: bundle exec rbs -I sig -r uri -r openssl -r pathname validate
+    - name: Steep
+      run: bundle exec steep check --severity-level=error
+    - name: Sorbet
+      run: bundle exec srb tc
