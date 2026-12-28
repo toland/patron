@@ -31,7 +31,6 @@ module Patron
     # collapse into the first of them, with the last value
     #
     # @return [Patron::Headers]
-    #: (*untyped args) -> Headers
     def self.[](*args)
       super.each_with_object(new) { |(name, value), headers| headers.store(name, value) } # steep:ignore
     end
@@ -39,84 +38,77 @@ module Patron
     # @param name [String] the header name, in any case
     # @return [String, Array<String>, nil] the header value, an Array when the header was
     #   received more than once, nil when it was not received at all
-    #: (untyped name) -> (String | Array[String] | nil)
     def [](name) = super(key_for(name))
 
     # The other lookups behave as the Hash ones do, down to the arguments and the exceptions,
     # and differ only in finding a header whose name the server cased differently
-    # @rbs override
     def fetch(name, *default, &block) = super(key_for(name), *default, &block) # steep:ignore
 
-    # @rbs override
     def fetch_values(*names, &block) = super(*names.map { |name| key_for(name) }, &block)
 
-    #: (untyped name) -> bool
     def key?(name) = super(key_for(name))
     alias_method :has_key?, :key?
     alias_method :include?, :key?
     alias_method :member?, :key?
 
-    # @rbs override
     def dig(name, *rest) = super(key_for(name), *rest)
 
-    # @rbs override
     def values_at(*names) = super(*names.map { |name| key_for(name) })
 
-    # @rbs override
     def assoc(name) = super(key_for(name))
 
-    #: -> ^(untyped) -> (String | Array[String] | nil)
     def to_proc = ->(name) { self[name] }
 
     # Writing a name that is already there under another casing replaces that header rather than
     # adding a second one. Not an endless method, as a setter may not be defined as one
-    #: (untyped name, untyped value) -> untyped
+    #
+    # @param name [String, Symbol]
+    # @param value [String, Array<String>]
     def []=(name, value)
       super(key_for(name), value)
     end
     alias_method :store, :[]=
 
-    #: (untyped name) ?{ (untyped) -> untyped } -> (String | Array[String] | nil)
     def delete(name, &block) = super(key_for(name), &block)
 
     # Hash gives a subclass a plain Hash back from everything that builds a new collection, and
     # a plain Hash looks its keys up by the exact name again. These keep the type, so that one
     # case-insensitive Headers does not quietly become a case-sensitive Hash halfway through
-    #: () { (String, String | Array[String]) -> untyped } -> Headers
     def select(&block) = self.class[super]
     alias_method :filter, :select
 
-    #: () { (String, String | Array[String]) -> untyped } -> Headers
     def reject(&block) = self.class[super]
 
-    #: -> Headers
     def compact = self.class[super]
 
-    #: -> Hash[untyped, untyped]
     def invert = self.class[super]
 
-    #: () { (String | Array[String]) -> untyped } -> Headers
     def transform_values(&block) = self.class[super]
 
-    # @rbs override
     def transform_keys(...) = self.class[super] # steep:ignore
 
-    # @rbs override
     def transform_keys!(...) = replace(to_h.transform_keys(...)) # steep:ignore
 
-    #: (*untyped names) -> Headers
     def slice(*names) = self.class[super(*names.map { |name| key_for(name) })]
 
-    #: (*untyped names) -> Headers
     def except(*names) = self.class[super(*names.map { |name| key_for(name) })]
 
     # Hash#merge and Hash#update write through C, which never reaches #[]= above, so a hash
     # carrying "content-type" merged over a "Content-Type" would leave both of them behind and
     # the stale one in front. These go pair by pair instead
-    #: (*Hash[untyped, untyped] others) ?{ (String, untyped, untyped) -> untyped } -> Headers
+    #
+    # @param others [Hash]
+    # @yieldparam name [String]
+    # @yieldparam current [Object] the value already there
+    # @yieldparam other [Object] the value being merged in
+    # @yieldreturn [Object] the value to keep
+    # @return [Headers]
     def merge(*others, &block) = dup.merge!(*others, &block)
 
-    #: (*Hash[untyped, untyped] others) ?{ (String, untyped, untyped) -> untyped } -> self
+    # @param (see #merge)
+    # @yieldparam (see #merge)
+    # @yieldreturn (see #merge)
+    # @return [self]
     def merge!(*others, &)
       others.each do |other|
         other.to_hash.each_pair do |name, value|
@@ -129,7 +121,6 @@ module Patron
     end
     alias_method :update, :merge!
 
-    #: (Hash[untyped, untyped] other) -> self
     def replace(other)
       clear
       merge!(other)
@@ -137,7 +128,6 @@ module Patron
 
     # Comparing keys by identity cannot be squared with finding a header by a name the server
     # cased differently, so this is refused rather than half-honoured
-    #: -> bot
     def compare_by_identity
       raise TypeError, "Patron::Headers looks its keys up by name, so it cannot compare them by identity"
     end
@@ -147,7 +137,6 @@ module Patron
     # The key as it is actually stored, so that every lookup above can be a plain Hash lookup on
     # it. Headers arrive a couple of dozen at a time, so scanning for a differently cased name
     # costs less than keeping a second index in step would - and it survives freezing
-    #: (untyped name) -> untyped
     def key_for(name)
       return name unless name.is_a?(String)
       each_key.find { |key| key.is_a?(String) && key.casecmp?(name) } || name

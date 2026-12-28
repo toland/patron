@@ -6,24 +6,19 @@ module Patron
   # Represents the response from the HTTP server.
   class Response
     include ResponseHead
-    # @rbs @decoded_body: String?
-    # @rbs @inspectable_body: String?
 
     include ResponseDecoding
 
     # @return [String, nil] the response body as a String encoded as `Encoding::BINARY` or
     #           or `nil` if the response was written directly to a file
-    #: String?
     attr_reader :body
 
     # @return [Hash{Symbol => Float}, nil] curl's cumulative transfer marks in seconds since the request
     #   started: `:namelookup`, `:connect`, `:appconnect`, `:pretransfer`, `:starttransfer`, `:redirect`
     #   and `:total`. `nil` when the response was not built from a curl transfer (e.g. a stub).
-    #: Hash[Symbol, Float]?
     attr_reader :timings
 
     # Overridden so that the output is shorter and there is no response body printed
-    #: -> String
     def inspect
       "#<Patron::Response @status_line='#{@status_line}'>"
     end
@@ -35,8 +30,6 @@ module Patron
     # @param body [String, nil] the response body, or nil when it was downloaded to a file
     # @param default_charset [String, nil] the charset to assume when the Content-Type header names none
     # @param timings [Hash, nil] see #timings
-    #: (url: String, status: Integer, header_data: String, ?redirect_count: Integer, ?body: String?,
-    #|  ?default_charset: String?, ?timings: Hash[Symbol, Float]?) -> void
     def initialize(url:, status:, header_data:, redirect_count: 0, body: nil, default_charset: nil, timings: nil)
       @url = url
       @status = status
@@ -50,7 +43,6 @@ module Patron
     # Tells whether the response body can be decoded losslessly into the curren internal encoding
     #
     # @return [Boolean] true if the body is decodable, false if otherwise
-    #: -> bool
     def body_decodable?
       return true if @body.nil?
       !decoded_body.nil?
@@ -81,7 +73,6 @@ module Patron
     # @raise {Patron::HeaderCharsetInvalid} when the server supplied a wrong or incorrect charset, {Patron::NonRepresentableBody}
     #    when unable to decode the body into the current process encoding.
     # @return [String, nil]
-    #: -> String?
     def decoded_body
       return unless @body
       return decode_body(true) if frozen? # a shareable Response may not memoize
@@ -96,7 +87,6 @@ module Patron
     #
     # @see Patron::Response#decoded_body
     # @return [String, nil]
-    #: -> String?
     def inspectable_body
       return unless @body
       return decode_body(false) if frozen?

@@ -1,0 +1,12 @@
+# Methods that do different things with and without a block, which YARD can document but sord
+# makes one signature of
+
+module Patron
+  class ResponseStream
+    def each: () { (String chunk) -> void } -> self
+            | () -> Enumerator[String, self]
+
+    def each_line: () { (String line) -> void } -> self
+                 | () -> Enumerator[String, self]
+  end
+end

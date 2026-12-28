@@ -1,0 +1,320 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Generates sig/generated/patron.rbs and rbi/generated/patron.rbi from the YARD comments in lib/,
+# with sord. See "Type checking" in README.md.
+#
+#   bundle exec script/generate_types [--check]
+#
+# YARD says nothing about the C extension or about instance variables, and a few things it can
+# not say at all, so those are written by hand: sig/patron/ for Steep and rbi/patron.rbi for
+# Sorbet. Whatever sig/patron/ declares is left out of what sord makes, so that the hand-written
+# version is the only one. With --check nothing is written, and it fails when either file is out
+# of date.
+
+require 'bundler/setup'
+require 'fileutils'
+require 'tmpdir'
+require 'yaml'
+require 'rbs'
+require 'sord'
+
+ROOT = File.expand_path('..', __dir__)
+OUTPUTS = { rbs: 'sig/generated/patron.rbs', rbi: 'rbi/generated/patron.rbi' }.freeze
+
+# What YARD has no way to say. Headers is a Hash of String keys, which RBS wants spelled out
+SUPERCLASSES = { rbs: { 'Patron::Headers' => 'Hash[String, String | Array[String]]' } }.freeze
+
+# sord reads the RBIs of every gem in the bundle to resolve names, and Parlour can not parse the
+# ones prism ships. None of them name anything Patron's YARD comments refer to.
+module SkipUnparseableRbi
+  def load_file(filename, generator: nil)
+    super
+  rescue Parlour::ParseError
+    Parlour::RbiGenerator::Namespace.new(generator || Parlour::RbiGenerator.new)
+  end
+end
+Parlour::TypeLoader.singleton_class.prepend(SkipUnparseableRbi)
+
+# sord resolves names against Ruby's core signatures only, so OpenSSL::X509::Store, say, would come
+# out untyped. The stdlib libraries in sig/manifest.yaml are what the signatures use, so it gets those.
+module ResolveStdlib
+  def load_gem_objects(hash)
+    super
+    loader = RBS::EnvironmentLoader.new
+    YAML.load_file(File.join(ROOT, 'sig/manifest.yaml')).fetch('dependencies').each do |dependency|
+      loader.add(library: dependency.fetch('name'))
+    end
+    add_rbs_objects_to_paths(RBS::Environment.from_loader(loader), hash)
+  end
+end
+Sord::Resolver.singleton_class.prepend(ResolveStdlib)
+
+# sord replaces a YARD type it can not make sense of with untyped and goes on, which would let a
+# typo in a comment through unnoticed. Its warnings say which ones, so they fail the run instead.
+module CollectWarnings
+  def warn(msg, item = nil, **opts)
+    WARNINGS << (item ? "#{item.path} (#{item.file}:#{item.line}): #{msg}" : msg)
+  end
+end
+WARNINGS = []
+Sord::Logging.singleton_class.prepend(CollectWarnings)
+
+# "Patron::Session#escape", "Patron::Session.escape", "Patron::Request::AuthBasic" and the like,
+# for everything sig/patron/ declares
+def hand_written_names
+  names = Set.new
+  walk = lambda do |decl, outer|
+    case decl
+    when RBS::AST::Declarations::Class, RBS::AST::Declarations::Module
+      path = [*outer, decl.name.to_s.delete_prefix('::')].join('::')
+      decl.members.each { |member| walk.call(member, path) }
+    when RBS::AST::Declarations::Constant
+      names << [*outer, decl.name.to_s].join('::')
+    when RBS::AST::Members::MethodDefinition
+      names << "#{outer}.#{decl.name}" if decl.singleton?
+      names << "#{outer}##{decl.name}" if decl.instance?
+    when RBS::AST::Members::Alias
+      names << "#{outer}#{decl.singleton? ? '.' : '#'}#{decl.new_name}"
+    when RBS::AST::Members::AttrReader, RBS::AST::Members::AttrWriter, RBS::AST::Members::AttrAccessor
+      names << "#{outer}##{decl.name}"
+    end
+  end
+  Dir.glob(File.join(ROOT, 'sig/patron/**/*.rbs')).each do |file|
+    _, _, decls = RBS::Parser.parse_signature(File.read(file))
+    decls.each { |decl| walk.call(decl, nil) }
+  end
+  names
+end
+
+# Methods that override the superclass's with the same signature, so they get none of their own:
+# Hash's says more than YARD could, about the block of #fetch, say
+INHERITED_SIGNATURES = {
+  'Patron::Headers' => %w[fetch fetch_values dig values_at assoc transform_keys transform_keys!]
+}.freeze
+
+# `[Object]` in a YARD comment means anything, which is untyped rather than RBS's Object, a type
+# with methods of its own. A name is written as YARD has it, `Event` say, which only resolves inside
+# its own namespace, where Tapioca moves the methods out of it - so it is spelled out in full.
+# Parlour builds types of plain objects, so they are walked through as such
+def rewrite_type(type, namespace)
+  case type
+  when Parlour::Types::Raw
+    return Parlour::Types::Untyped.new if %w[Object ::Object].include?(type.str)
+    Parlour::Types::Raw.new(qualify(type.str, namespace))
+  when Parlour::Types::Nilable
+    inner = rewrite_type(type.type, namespace)
+    inner.is_a?(Parlour::Types::Untyped) ? inner : Parlour::Types::Nilable.new(inner)
+  else
+    if type.class.name.to_s.start_with?('Parlour::')
+      type.instance_variables.each do |name|
+        value = type.instance_variable_get(name)
+        value = value.is_a?(Array) ? value.map { |item| rewrite_type(item, namespace) } : rewrite_type(value, namespace)
+        type.instance_variable_set(name, value)
+      end
+    end
+    type
+  end
+end
+
+def qualify(name, namespace)
+  return name unless name.match?(/\A[A-Z]\w*(::[A-Z]\w*)*\z/)
+  parts = namespace.to_s.split('::')
+  parts.size.downto(1).each do |size|
+    candidate = [*parts.first(size), name].join('::')
+    return candidate if YARD::Registry.at(candidate)
+  end
+  name
+end
+
+def rewrite_types_in(child, namespace)
+  # An Attribute is a Method too, whose signature Parlour renders from the Method's half
+  child.instance_variable_set(:@type, rewrite_type(child.type, namespace)) if child.respond_to?(:type)
+  case child
+  when Parlour::RbsGenerator::Method
+    child.signatures.each do |signature|
+      signature.parameters.each { |parameter| rewrite_type(parameter, namespace) }
+      signature.instance_variable_set(:@return_type, rewrite_type(signature.return_type, namespace))
+      rewrite_type(signature.block, namespace) if signature.block
+    end
+  when Parlour::RbiGenerator::Method
+    child.parameters.each { |parameter| rewrite_type(parameter, namespace) }
+    child.instance_variable_set(:@return_type, rewrite_type(child.return_type, namespace))
+  end
+end
+
+# Tapioca merges rbi/ into what it gets from loading the gem, where an attr_reader is a `def`, and an
+# attr_reader and a `def` of one name conflict, which it settles by dropping the RBI. So they are
+# written as methods here
+def attribute_methods(generator, attribute)
+  methods = []
+  if %i[reader accessor].include?(attribute.kind)
+    methods << Parlour::RbiGenerator::Method.new(generator, attribute.name, [], attribute.type)
+  end
+  if %i[writer accessor].include?(attribute.kind)
+    parameter = Parlour::RbiGenerator::Parameter.new('value', type: attribute.type)
+    methods << Parlour::RbiGenerator::Method.new(generator, "#{attribute.name}=", [parameter], attribute.type)
+  end
+  methods.each { |method| attribute.comments.each { |comment| method.add_comment(comment) } }
+end
+
+# YARD documents a `**options` by the type of the whole Hash, where RBS and Sorbet want the type of
+# a value in it: `Hash{Symbol => Integer}` means each keyword is an Integer, and a bare Hash, anything
+def keyword_values(parameters)
+  parameters.each do |parameter|
+    next unless parameter.kind == :double_splat && parameter.type.is_a?(Parlour::Types::Hash)
+    parameter.instance_variable_set(:@type, parameter.type.value)
+  end
+end
+
+# Sord makes every block optional in RBS and required in RBI, where the code says which: a method
+# needs its block when it yields, or raises, without checking for one - or hands it on to one that
+# does. Worked out to a fixed point, as `get_stream` hands its block to `stream`, say
+def required_blocks
+  methods = YARD::Registry.all(:method).select { |m| m.source.to_s.match?(/\byield\b|&block\b|&\)/) }
+  required = methods.reject { |m| m.source.match?(/block_given\?|enum_for/) }.select do |m|
+    m.source.match?(/\byield\b|unless block\b/)
+  end.map(&:path).to_set
+  loop do
+    found = methods.select do |m|
+      next false if required.include?(m.path) || m.source.match?(/block_given\?/)
+      m.source.scan(/(\w+[!?]?)\((?:[^()]|\([^()]*\))*&(?:block)?\)/).flatten.any? do |name|
+        required.include?("#{m.namespace.path}#{m.scope == :class ? '.' : '#'}#{name}")
+      end
+    end
+    break required if found.empty?
+    required.merge(found.map(&:path))
+  end
+end
+
+def block_requirement(parameters, required)
+  parameters.each do |parameter|
+    next unless parameter.kind == :block
+    type = parameter.type
+    type = type.type if type.is_a?(Parlour::Types::Nilable) && required
+    optional = !required && !type.is_a?(Parlour::Types::Nilable) && !type.is_a?(Parlour::Types::Untyped)
+    type = Parlour::Types::Nilable.new(type) if optional
+    parameter.instance_variable_set(:@type, type)
+  end
+end
+
+def prune(namespace, path, skip, mode, required)
+  namespace.children.reject! do |child|
+    case child
+    when Parlour::RbiGenerator::Namespace, Parlour::RbsGenerator::Namespace
+      child_path = [path, child.name].compact.join('::')
+      if (superclass = SUPERCLASSES.dig(mode, child_path))
+        child.instance_variable_set(:@superclass, superclass)
+      end
+      prune(child, child_path, skip, mode, required)
+      # A Data.define constant, say, which sig/patron/ declares as a class
+      skip.include?(child_path) && child.children.empty?
+    when Parlour::RbiGenerator::Constant, Parlour::RbsGenerator::Constant
+      skip.include?("#{path}::#{child.name}")
+    when Parlour::RbiGenerator::Method, Parlour::RbsGenerator::Method # an Attribute is a Method too
+      rewrite_types_in(child, path)
+      required_block = required.include?("#{path}#{child.class_method ? '.' : '#'}#{child.name}")
+      if child.is_a?(Parlour::RbsGenerator::Method)
+        child.signatures.each do |signature|
+          keyword_values(signature.parameters)
+          signature.block&.instance_variable_set(:@required, required_block)
+        end
+      else
+        keyword_values(child.parameters)
+        block_requirement(child.parameters, required_block)
+      end
+      skip.include?("#{path}#{child.class_method ? '.' : '#'}#{child.name}") ||
+        (!child.class_method && INHERITED_SIGNATURES.fetch(path, []).include?(child.name))
+    else
+      false
+    end
+  end
+  return unless mode == :rbi
+
+  namespace.children.map! do |child|
+    child.is_a?(Parlour::RbiGenerator::Attribute) ? attribute_methods(namespace.generator, child) : child
+  end.flatten!
+end
+
+def generate(mode, skip)
+  generator = mode == :rbi ? Parlour::RbiGenerator.new(break_params: 4) : Parlour::RbsGenerator.new(break_params: 4)
+  options = {
+    mode: mode, rbi: mode == :rbi, rbs: mode == :rbs, parlour: generator, root: generator.root,
+    sord_comments: false, regenerate: false, break_params: 4,
+    replace_errors_with_untyped: true, replace_unresolved_with_untyped: true,
+    hide_private: false, keep_original_comments: false, skip_constants: false,
+    use_original_initialize_return: false, exclude_untyped: false,
+    exclude_messages: nil, include_messages: nil
+  }
+  Sord::Logging.silent = true
+  Sord::Generator.new(options).run
+  prune(generator.root, nil, skip, mode, required_blocks)
+  output = mode == :rbi ? generator.rbi('true') : generator.rbs
+  "# Generated by script/generate_types from the YARD comments in lib/. Do not edit\n#{output}"
+end
+
+# Tapioca merges the RBI files in rbi/, and when two of them declare one method, or one class with
+# two superclasses, it drops all of them with a warning nobody is likely to read
+def rbi_conflicts(generated)
+  declared = lambda do |source, filename|
+    names = {}
+    walk = lambda do |node, path|
+      node.children.each do |child|
+        case child
+        when Parlour::RbiGenerator::Namespace
+          child_path = [path, child.name].compact.join('::')
+          kind = if !child.is_a?(Parlour::RbiGenerator::ClassNamespace) then 'module'
+                 elsif child.superclass then "class < #{child.superclass.delete_prefix('::')}"
+                 else 'class'
+                 end
+          names[child_path] = kind
+          walk.call(child, child_path)
+        when Parlour::RbiGenerator::Method
+          names["#{path}#{child.class_method ? '.' : '#'}#{child.name}"] = :method
+        when Parlour::RbiGenerator::Constant
+          names["#{path}::#{child.name}"] = :constant
+        end
+      end
+    end
+    walk.call(Parlour::TypeLoader.load_source(source, filename), nil)
+    names
+  end
+  hand_path = File.join(ROOT, 'rbi/patron.rbi')
+  hand = declared.call(File.read(hand_path), hand_path)
+  ours = declared.call(generated, OUTPUTS[:rbi])
+  (hand.keys & ours.keys).filter_map do |name|
+    kind = hand[name]
+    next if kind == ours[name] && kind.is_a?(String) # a class or module both reopen, alike
+    "#{name}: #{kind} in rbi/patron.rbi, #{ours[name]} in #{OUTPUTS[:rbi]}"
+  end
+end
+
+check = ARGV.delete('--check')
+abort 'Usage: script/generate_types [--check]' unless ARGV.empty?
+
+skip = hand_written_names
+generated = Dir.mktmpdir('patron-types') do |dir|
+  FileUtils.cp_r(File.join(ROOT, 'lib'), dir)
+  Dir.chdir(dir) do
+    # lib/ only: YARD would read the C extension too, and make signatures without its arguments
+    YARD::CLI::Yardoc.run('--no-output', '--no-stats', '--markup', 'markdown', '-q', 'lib/**/*.rb')
+    OUTPUTS.keys.to_h { |mode| [mode, generate(mode, skip)] }
+  end
+end
+
+warnings = WARNINGS.uniq.grep_v(/important warnings|have been replaced|Please edit|Alternatively, edit/)
+abort "sord could not make sense of these YARD types:\n#{warnings.join("\n")}" unless warnings.empty?
+conflicts = rbi_conflicts(generated[:rbi])
+abort "Tapioca would drop rbi/ over these:\n#{conflicts.join("\n")}" unless conflicts.empty?
+
+stale = OUTPUTS.reject { |mode, path| File.exist?(File.join(ROOT, path)) && File.read(File.join(ROOT, path)) == generated[mode] }
+if check
+  abort "#{stale.values.join(' and ')} out of date, run script/generate_types" unless stale.empty?
+  puts 'The generated signatures are up to date'
+else
+  OUTPUTS.each do |mode, path|
+    FileUtils.mkdir_p(File.dirname(File.join(ROOT, path)))
+    File.write(File.join(ROOT, path), generated[mode])
+  end
+  puts "Wrote #{OUTPUTS.values.join(' and ')}"
+end

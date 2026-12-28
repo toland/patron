@@ -452,26 +452,23 @@ The gem ships type signatures for both Steep and Sorbet.
 
 * **Steep and RBS**: the signatures are in `sig/`. List the gem in your `rbs_collection.yaml` and
   `rbs collection install` picks them up, along with the stdlib libraries they use.
-* **Sorbet**: `tapioca gem patron` (Tapioca 0.20 or newer) makes the RBI from the signatures in the
-  source and merges in `rbi/patron.rbi`, which covers what the C extension defines.
+* **Sorbet**: `tapioca gem patron` merges in the RBI files in `rbi/`.
 
-The signatures are written once, as RBS comments in `lib/` in the dialect Sorbet reads: `#:` above a
-method or an `attr_*`, with `#|` for the continuation lines of a long one. `sig/generated/` is made from
-them, so after changing a signature run
+The types come from the YARD comments in `lib/`: `script/generate_types` makes `sig/generated/` and
+`rbi/generated/` from them with [sord](https://github.com/AaronC81/sord), so after changing a `@param`,
+`@return` or `@yieldparam` run
 
-    $ bundle exec script/generate_rbs
+    $ bundle exec script/generate_types
 
-and commit what changed (`rake release` does it too, before it builds the gem). A few things are written by hand, for one checker only:
+and commit what changed (`rake release` does it too, before it builds the gem). What YARD can not say is
+written by hand, in `sig/patron/` and `rbi/patron.rbi`: the C extension, the members of the `Data`
+classes, instance variables, the self-type of `ResponseDecoding`, the deprecated `cacert` readers and
+writers, and the overloads of `ResponseStream#each` and `#each_line`. The generator leaves out whatever
+those declare.
 
-* `sig/patron/` and `rbi/patron.rbi`: the methods and constants of the C extension, the members of the
-  `Data` classes, and the deprecated `cacert` readers and writers
-* `# @rbs` comments in `lib/`, which Sorbet does not read: overloads, and the one signature that Tapioca
-  must not see (`Session#initialize`, see the comment in it). Sorbet gets those from `rbi/patron.rbi`
-
-The two checkers want different things from an assertion, so there are none: where a value is known
-not to be nil, the code says so in a way both can follow (a local instead of an instance variable,
-`Array#fetch`, `String#to_s` on a `String?`). `bundle exec rake types` runs what CI runs: the
-`sig/generated/` check, `rbs validate`, Steep and Sorbet.
+A YARD type is looser than RBS: `[Object]` becomes `untyped`, `[#read]` an interface, and whether a block
+is required is worked out from the code. `bundle exec rake types` runs what CI runs: the check that the
+generated signatures are up to date, `rbs validate`, Steep and Sorbet.
 
 ## Fuzzing
 

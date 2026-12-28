@@ -17,20 +17,11 @@ module Patron
   class ResponseStream
     include ResponseHead
 
-    # @rbs @session: Session
-    # @rbs @header_data: String
-    # @rbs @default_charset: String?
-    # @rbs @closed: bool
-    # @rbs @eof: bool
-    # @rbs @peeked: String?
-    # @rbs @tail: Array[untyped]?
 
-    CHUNK_SIZE = 64 * 1024 #: Integer
+    CHUNK_SIZE = 64 * 1024
     private_constant :CHUNK_SIZE
 
     # @api private
-    #: (Session session, status: Integer, url: String, redirect_count: Integer, header_data: String,
-    #|  ?default_charset: String?) -> void
     def initialize(session, status:, url:, redirect_count:, header_data:, default_charset: nil)
       @session = session
       @status = status
@@ -38,13 +29,12 @@ module Patron
       @redirect_count = redirect_count
       @header_data = header_data
       @default_charset = default_charset
-      @closed = false #: bool
+      @closed = false
       @eof = false #: bool
       @peeked = nil
       parse_head(header_data, default_charset)
     end
 
-    #: -> String
     def inspect
       "#<Patron::ResponseStream @status_line='#{@status_line}'#{' (closed)' if @closed}>"
     end
@@ -56,7 +46,6 @@ module Patron
     # @param outbuf [String, nil] a String to fill in place instead of allocating one
     # @return [String, nil] binary String; with a length, nil at the end of the body; without one, "" there
     # @raise [IOError] when the stream is closed
-    #: (?Integer? length, ?String? outbuf) -> String?
     def read(length = nil, outbuf = nil)
       ensure_open!
       if length.nil?
@@ -89,7 +78,6 @@ module Patron
     # @return [String] binary String
     # @raise [EOFError] at the end of the body
     # @raise [IOError] when the stream is closed
-    #: (Integer maxlen, ?String? outbuf) -> String
     def readpartial(maxlen, outbuf = nil)
       ensure_open!
       raise ArgumentError, "negative length #{maxlen} given" if maxlen.negative?
@@ -104,8 +92,6 @@ module Patron
     # @yieldparam chunk [String]
     # @return [self, Enumerator] self, or an Enumerator without a block
     # @raise [IOError] when the stream is closed
-    # @rbs () { (String chunk) -> void } -> self
-    #    | () -> Enumerator[String, self]
     def each(&)
       return enum_for(:each) unless block_given?
       ensure_open!
@@ -123,8 +109,6 @@ module Patron
     # @yieldparam line [String]
     # @return [self, Enumerator] self, or an Enumerator without a block
     # @raise [IOError] when the stream is closed
-    # @rbs () { (String line) -> void } -> self
-    #    | () -> Enumerator[String, self]
     def each_line(&)
       return enum_for(:each_line) unless block_given?
       carry = String.new(encoding: Encoding::BINARY)
@@ -146,7 +130,6 @@ module Patron
     #
     # @return [Integer] how many bytes were discarded, 0 at the end of the body
     # @raise [IOError] when the stream is closed
-    #: -> Integer
     def drain!
       ensure_open!
       scratch = String.new(capacity: CHUNK_SIZE, encoding: Encoding::BINARY)
@@ -162,7 +145,6 @@ module Patron
     #
     # @return [Boolean]
     # @raise [IOError] when the stream is closed
-    #: -> bool
     def eof?
       ensure_open!
       return true if @eof
@@ -178,28 +160,23 @@ module Patron
     # closed rather than reused. Called by Session#stream when the block ends; idempotent.
     #
     # @return [nil]
-    #: -> nil
     def close
       finish
       nil
     end
 
     # @return [Boolean] whether the stream has been closed
-    #: -> bool
     def closed? = @closed
 
     private
 
-    #: String
     attr_reader :header_data
 
-    #: -> void
     def ensure_open!
       raise IOError, "closed stream" if @closed
     end
 
     # Places up to `maxlen` bytes in `buf` after its first `kept` bytes, returns how many or nil at the end
-    #: (Integer? maxlen, String buf, Integer kept) -> Integer?
     def receive(maxlen, buf, kept)
       return receive_peeked(maxlen, buf, kept) if @peeked
 
@@ -209,7 +186,6 @@ module Patron
     end
 
     # The bytes #eof? had to read ahead
-    #: (Integer? maxlen, String buf, Integer kept) -> Integer
     def receive_peeked(maxlen, buf, kept)
       piece = @peeked.to_s
       if maxlen && piece.bytesize > maxlen
@@ -224,14 +200,12 @@ module Patron
       piece.bytesize
     end
 
-    #: -> void
     def finish
       return if @closed
       @closed = true
       @tail = @session.__send__(:transfer_finish)
     end
 
-    #: -> TransferStats
     def receipt
       downloaded_bytes, uploaded_bytes, timings, complete, trailer_data = @tail
       TransferStats.new(

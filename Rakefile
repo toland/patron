@@ -29,12 +29,13 @@ YARD::Rake::YardocTask.new do |t|
   t.stats_options = ['--list-undoc']
 end
 
-desc "Check the type signatures: sig/generated up to date, RBS, Steep and Sorbet"
+desc "Check the type signatures: sig/generated and rbi/generated up to date, RBS, Steep and Sorbet"
 task :types do
-  sh 'script/generate_rbs --check'
+  sh 'script/generate_types --check'
   sh 'rbs -I sig -r uri -r openssl -r pathname validate'
   sh 'steep check --severity-level=error'
-  sh 'srb tc'
+  # srb adds the rbi/ of every gem in the bundle, and sord's own does not check
+  sh({ 'SRB_SKIP_GEM_RBIS' => '1' }, 'srb tc')
 end
 
 desc "Fuzz the C form encoder with libFuzzer, ASan and UBSan. FUZZ_SECONDS=60; CLANG=clang, which " \
@@ -50,12 +51,12 @@ task :fuzz do
      "-artifact_prefix=tmp/fuzz/ tmp/fuzz/corpus"
 end
 
-desc "Regenerate sig/generated and commit it if it changed"
+desc "Regenerate sig/generated and rbi/generated and commit them if they changed"
 task "types:commit" do
-  sh 'script/generate_rbs'
-  unless `git status --porcelain -- sig/generated`.empty?
-    sh 'git add sig/generated'
-    sh "git commit -m 'Regenerate type signatures for #{Patron::VERSION}' -- sig/generated"
+  sh 'script/generate_types'
+  unless `git status --porcelain -- sig/generated rbi/generated`.empty?
+    sh 'git add sig/generated rbi/generated'
+    sh "git commit -m 'Regenerate type signatures for #{Patron::VERSION}' -- sig/generated rbi/generated"
   end
 end
 

@@ -4,10 +4,8 @@
 module Patron
   # Contains methods used for decoding the HTTP response body. These are only ever used internally
   # by the Response class.
-  # @rbs module-self ResponseHead
   module ResponseDecoding
 
-    # @rbs @body: String?
 
     private
 
@@ -38,7 +36,6 @@ module Patron
       c) using `Response#inspectable_body' to convert the body in a lossy way
     EOF
 
-    #: (bool strict) -> String
     def decode_body(strict)
       body_encoding = encoding_from_headers_or_binary
 
@@ -55,7 +52,6 @@ module Patron
       end
     end
 
-    #: (String str) -> String
     def convert_encoding_and_raise(str)
       internal = internal_encoding
       str.encode(internal)
@@ -65,7 +61,6 @@ module Patron
         INTERNAL_CHARSET_MISMATCH_ERROR % { source_encoding: enc, target_encoding: internal }
     end
 
-    #: -> Encoding
     def encoding_from_headers_or_binary
       return Encoding::BINARY unless (charset_name = charset_from_content_type)
       # "internal" finds nil while Encoding.default_internal is unset
@@ -75,7 +70,6 @@ module Patron
             INVALID_CHARSET_NAME_ERROR % { content_type: content_type_header.inspect }
     end
 
-    #: -> Encoding
     def internal_encoding
       # `Encoding.default_internal` is nil on a stock Ruby while a new empty String is UTF-8,
       # so the String is the better oracle for "what does this process speak"

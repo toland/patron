@@ -7,7 +7,6 @@ module Patron
     HEADER_LINE_START_RE = /^[^:]+:/
 
     # The status line and header lines of one response
-    # @rbs skip
     SingleResponseHeaders = Data.define(:status_line, :headers)
 
     # Splits the raw header data libcurl hands us into one SingleResponseHeaders per response.
@@ -16,7 +15,6 @@ module Patron
     #
     # @param raw_headers [String] CRLF-delimited header lines, responses separated by empty lines
     # @return [Array<SingleResponseHeaders>]
-    #: (String raw_headers) -> Array[SingleResponseHeaders]
     def self.parse(raw_headers)
       responses = [] #: Array[SingleResponseHeaders]
       raw_headers.each_line do |line|

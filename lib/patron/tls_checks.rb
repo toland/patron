@@ -16,15 +16,15 @@ module Patron
     # Anything but printable ASCII and whitespace, which PEM without a certificate in it would be
     BINARY = /[^\t\n\r\x20-\x7e]/n
     CA_ALTERNATIVES = "for a path to a PEM file use cert_bundle_path, for a directory of hashed " \
-                      "certificates cert_directory_path, for an OpenSSL::X509::Store cert_store" #: String
+                      "certificates cert_directory_path, for an OpenSSL::X509::Store cert_store"
     private_constant :PEM_CERTIFICATE, :PEM_ANYTHING, :BINARY, :CA_ALTERNATIVES
 
     module_function
 
-    # @param value [String, nil] the PEM text of one or more CA certificates
+    # @param value [Object] the PEM text of one or more CA certificates, or nil
+    # @return [String, nil] the value
     # @raise [TypeError] for anything but a String, a Pathname or nil
     # @raise [ArgumentError] for a Pathname, or a String without a PEM certificate in it
-    #: (untyped value) -> String?
     def cert_bundle(value)
       return value if value.nil?
       check_not_a_store(:cert_bundle, value)
@@ -60,7 +60,6 @@ module Patron
     # @param value [String, Pathname, nil]
     # @raise [TypeError] for anything but a String, a Pathname or nil, an OpenSSL::X509::Store among them
     # @raise [ArgumentError] for PEM text instead of a path
-    #: (Symbol name, untyped value) -> (String | Pathname)?
     def ca_path(name, value)
       return value if value.nil?
       check_not_a_store(name, value)
@@ -75,11 +74,11 @@ module Patron
     end
 
     # @param name [Symbol] :client_cert or :client_key
-    # @param value [String, nil] the certificate or key itself
+    # @param value [Object] the certificate or key itself, or nil
+    # @return [String, nil] the value
     # @raise [ArgumentError] for a Pathname, or for a String that names an existing file (PKCS#12 bytes
     #   never do, having NUL bytes in them)
     # @raise [TypeError] for anything else that is not a String
-    #: (Symbol name, untyped value) -> String?
     def client_credential(name, value)
       return value if value.nil?
 
@@ -105,14 +104,13 @@ module Patron
 
     # @param value [OpenSSL::X509::Store, nil]
     # @raise [TypeError] for anything but a store
-    #: (untyped value) -> OpenSSL::X509::Store?
     def cert_store(value)
       return value if value.nil? || store?(value)
       raise TypeError, "cert_store must be an OpenSSL::X509::Store, not #{value.class} - " \
                        "give a path to cert_bundle_path or cert_directory_path"
     end
 
-    #: (untyped value) -> bool?
+    # @return [Boolean, nil] nil without OpenSSL loaded
     def store?(value)
       defined?(OpenSSL::X509::Store) && value.is_a?(OpenSSL::X509::Store)
     end
@@ -129,8 +127,6 @@ module Patron
     # @param certificates [Array<String>] PEM, the server's own first, as libcurl reported them
     # @param verify_hostname [Boolean] false to skip the host name check
     # @raise [CertificateVerificationError]
-    #: (OpenSSL::X509::Store store, String? scheme, String? host, String? port, Array[String] certificates,
-    #|  bool verify_hostname) -> nil
     def verify_connection(store, scheme, host, port, certificates, verify_hostname)
       return if scheme&.casecmp?("http") # no TLS on this one
 
@@ -164,16 +160,14 @@ module Patron
       raise CertificateVerificationError, "cert_store could not verify the certificates of #{server}: #{e.class}: #{e.message}"
     end
 
-    #: (Symbol name, untyped value) -> void
     def check_not_a_store(name, value)
       return unless store?(value)
       raise TypeError, "#{name} takes what libcurl takes, not an OpenSSL::X509::Store - give that to cert_store="
     end
 
     # A one-line String short enough to be a path, naming something that is there
-    #: (untyped value, Symbol kind) -> bool?
     def existing_path?(value, kind)
-      value.is_a?(String) && value.bytesize < 4096 && !value.b.match?(/[\0\n]/n) && File.public_send(kind, value)
+      String === value && value.bytesize < 4096 && !value.b.match?(/[\0\n]/n) && File.public_send(kind, value)
     end
   end
 end

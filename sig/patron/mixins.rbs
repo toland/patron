@@ -1,0 +1,7 @@
+# What a mixin needs from the class it is mixed into, which YARD has no way to document
+
+module Patron
+  # Mixed into a Response next to ResponseHead, whose readers it calls
+  module ResponseDecoding : ResponseHead
+  end
+end

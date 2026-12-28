@@ -11,7 +11,6 @@ module Patron
     # key. Keys and values are escaped like {Session.escape} does it.
     #
     # @return [String]
-    #: (Hash[untyped, untyped] hash) -> String
     def form_encode(hash)
       raise ArgumentError, "Only a Hash can be form-encoded, not #{hash.class}" unless hash.is_a?(Hash)
       Util.encode_form_pairs(form_pairs(hash, nil, [], []))
@@ -22,7 +21,6 @@ module Patron
     # that one which contains itself raises rather than recursing until the stack runs out
     #
     # @api private
-    #: (untyped value, String? prefix, Array[[String, String]] pairs, Array[untyped] enclosing) -> Array[[String, String]]
     def form_pairs(value, prefix, pairs, enclosing)
       case value
       when Hash, Array
@@ -45,7 +43,6 @@ module Patron
     # Flattens a (possibly nested) Hash into "key[sub]=value" pairs, Rack style
     #
     # @deprecated Use {Util.form_encode}, which escapes the keys too and nests Arrays as well as Hashes
-    #: (Hash[untyped, untyped] hash, ?bool escape_values, ?String? prefix, ?Array[String] pairs) -> Array[String]
     def build_query_pairs_from_hash(hash, escape_values = false, prefix = nil, pairs = [])
       hash.each_pair do |k, v|
         key = prefix ? "#{prefix}[#{k}]" : k.to_s
@@ -60,7 +57,6 @@ module Patron
     end
 
     # @deprecated Use {Util.form_encode}, which escapes the keys too and nests Arrays as well as Hashes
-    #: (Hash[untyped, untyped] hash, ?bool escape_values) -> String
     def build_query_string_from_hash(hash, escape_values = false)
       build_query_pairs_from_hash(hash, escape_values).join('&')
     end

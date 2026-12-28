@@ -16,6 +16,6 @@ gem "async", "~> 2.25" # exercises the Fiber scheduler integration
 
 # Type checking (see "Type checking" in README.md)
 gem "rbs", "~> 4.0", require: false
-gem "rbs-inline", "~> 0.14", require: false
+gem "sord", "~> 7.1", require: false
 gem "steep", "~> 2.2", require: false
 gem "sorbet", "~> 0.6", require: false
