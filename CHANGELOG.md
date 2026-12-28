@@ -1,5 +1,12 @@
 ### Unreleased
 
+* `cancellation:` cancels one request, where `Session#interrupt` cancels whatever the Session is doing
+  at the time. Give `#request`, `#stream`, `#get_stream` or `#build_request` an object with `canceled?`
+  (as `Concurrent::Cancellation` from concurrent-ruby-edge has) or a callable. A request canceled in
+  advance aborts without connecting, and one canceled from another thread, fiber or Ractor raises
+  `Patron::Aborted` within about 50 ms, during connect and the TLS handshake as well. A late cancel
+  never reaches the next request, and none is lost the way an `#interrupt` that lands just before a
+  request starts is
 * A Hash body and a Hash `:query` are encoded the same way now, whichever method takes them, and nest
   the way Rack does: `{ ids: [1, 2] }` is `ids%5B%5D=1&ids%5B%5D=2`, and a Hash inside a `#post` body is
   `a%5Bb%5D=1`. Before, an Array went out as its `inspect`, and so did a nested Hash given to `#post` or

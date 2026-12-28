@@ -426,6 +426,9 @@ module Patron
 
     # Returns the value of attribute cert_store.
     attr_accessor cert_store: OpenSSL::X509::Store?
+
+    # _@return_ — see #cancellation=
+    attr_accessor cancellation: untyped
   end
 
   # This class represents multiple request/response transactions with an HTTP
@@ -685,7 +688,7 @@ module Patron
     # 
     # _@param_ `headers` — headers to send along with the request
     # 
-    # _@param_ `options` — any additional Request attributes, plus `:data`, `:file`, `:multipart` and `:query`. `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=)
+    # _@param_ `options` — any additional Request attributes, plus `:data`, `:file`, `:multipart` and `:query`. `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=). `:cancellation` applies to this one request only (see Request#cancellation=)
     # 
     # _@see_ `Patron::Request`
     def request: (

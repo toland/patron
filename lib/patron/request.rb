@@ -18,7 +18,7 @@ module Patron
       ignore_content_length buffer_size download_byte_limit progress_callback
       automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
       upload_data file_name multipart read_timeout cert_directory_path verify_hostname client_cert client_key
-      cert_bundle cert_store ciphers
+      cert_bundle cert_store ciphers cancellation
     ].freeze
 
     # The two ways to name the CAs to trust, see Session#cert_store
@@ -73,6 +73,9 @@ module Patron
     attr_reader :ciphers
 
     attr_reader :cert_store
+
+    # @return [#canceled?, #call, nil] see #cancellation=
+    attr_reader :cancellation
 
     # Defaults to a GET with no timeouts and unlimited redirects. Attributes may be given as
     # keywords; `action` and `multipart` are applied first since `upload_data=` depends on them.
@@ -211,6 +214,28 @@ module Patron
       return @read_timeout = nil if seconds.nil?
       raise ArgumentError, "Read timeout must be nil or a positive number of seconds" unless seconds.respond_to?(:to_f) && seconds.to_f > 0
       @read_timeout = seconds.to_f
+    end
+
+    # Sets what may cancel this request. It is asked whether it is canceled before anything is sent, and then
+    # at least every 50 ms until the transfer is over (a stream included), from the thread performing the
+    # request. Once it answers true the transfer is dropped and Patron::Aborted is raised. A cancellation that
+    # fires after the request is over affects nothing, and a Session never keeps one around for the next
+    # request. Session#interrupt is unaffected and still works with or without one.
+    #
+    # Anything with a `canceled?` will do, a Concurrent::Cancellation for one, and so will a callable
+    #
+    # @example
+    #   canceled = false
+    #   Thread.new { sleep 1; canceled = true }
+    #   session.request(:get, "/slow", {}, cancellation: -> { canceled })
+    #
+    # @param cancellation [#canceled?, #call, nil]
+    # @raise [ArgumentError] when it responds to neither
+    def cancellation=(cancellation)
+      unless cancellation.nil? || cancellation.respond_to?(:canceled?) || cancellation.respond_to?(:call)
+        raise ArgumentError, "A cancellation must respond to #canceled? or #call, got #{cancellation.inspect}"
+      end
+      @cancellation = cancellation
     end
 
     # @param count [Integer] -1 for unlimited, 0 to not follow redirects

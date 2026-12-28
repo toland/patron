@@ -334,7 +334,7 @@ module Patron
   ignore_content_length buffer_size download_byte_limit progress_callback
   automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
   upload_data file_name multipart read_timeout cert_directory_path verify_hostname client_cert client_key
-  cert_bundle cert_store ciphers
+  cert_bundle cert_store ciphers cancellation
 ].freeze, T.untyped)
     LIBCURL_CA_ATTRIBUTES = T.let(%i[cert_bundle_path cert_directory_path cert_bundle].freeze, T.untyped)
     ACTION_RE = T.let(/\A[A-Za-z][A-Za-z0-9-]*\z/, T.untyped)
@@ -672,6 +672,14 @@ module Patron
     # Returns the value of attribute cert_store.
     sig { params(value: T.nilable(OpenSSL::X509::Store)).returns(T.nilable(OpenSSL::X509::Store)) }
     def cert_store=(value); end
+
+    # _@return_ — see #cancellation=
+    sig { returns(T.untyped) }
+    def cancellation; end
+
+    # _@return_ — see #cancellation=
+    sig { params(value: T.untyped).returns(T.untyped) }
+    def cancellation=(value); end
   end
 
   # This class represents multiple request/response transactions with an HTTP
@@ -978,7 +986,7 @@ module Patron
     # 
     # _@param_ `headers` — headers to send along with the request
     # 
-    # _@param_ `options` — any additional Request attributes, plus `:data`, `:file`, `:multipart` and `:query`. `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=)
+    # _@param_ `options` — any additional Request attributes, plus `:data`, `:file`, `:multipart` and `:query`. `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=). `:cancellation` applies to this one request only (see Request#cancellation=)
     # 
     # _@see_ `Patron::Request`
     sig do

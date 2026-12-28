@@ -49,10 +49,15 @@
 #define INTERRUPT_ABORT 1
 #define INTERRUPT_DOWNLOAD_OVERFLOW 2
 #define INTERRUPT_REWIND_FAILED 3
+#define INTERRUPT_CANCELED 4
 
 /* How long one curl_multi_poll() may sleep. libcurl wakes us earlier on socket activity,
  * on its own timers, and on curl_multi_wakeup(); this is only the upper bound. */
 #define POLL_TIMEOUT_MS 1000
+
+/* Nothing wakes the poll when a request's cancellation fires, so with one attached we wake
+ * ourselves this often to ask it */
+#define CANCELLATION_POLL_MS 50
 
 #define BODY_BUFFER_INITIAL_CAPACITY (16 * 1024)
 #define HEADER_BUFFER_INITIAL_CAPACITY 1024
@@ -91,7 +96,8 @@ static VALUE hHTTPVersions;
   X(ssl_key) X(ssl_key_password) X(cert_bundle_path) X(buffer_size) X(download_byte_limit) \
   X(progress_callback) X(automatic_content_encoding) X(force_ipv4) \
   X(upload_data) X(file_name) X(multipart) X(read_timeout) X(verify_hostname) \
-  X(cert_directory_path) X(client_cert) X(client_key) X(cert_bundle) X(cert_store) X(ciphers)
+  X(cert_directory_path) X(client_cert) X(client_key) X(cert_bundle) X(cert_store) X(ciphers) \
+  X(cancellation)
 
 #define DECLARE_ID(name) static ID id_##name;
 REQUEST_ATTRIBUTES(DECLARE_ID)
@@ -100,7 +106,7 @@ REQUEST_ATTRIBUTES(DECLARE_ID)
 static ID id_to_path, id_to_s, id_response_class, id_default_response_charset;
 static ID id_read, id_readpartial, id_size, id_pos, id_seek, id_rewind;
 static ID id_get, id_post, id_put, id_patch, id_delete, id_head, id_trace;
-static ID id_ivar_curl_code, id_raise, id_verify_connection;
+static ID id_ivar_curl_code, id_raise, id_verify_connection, id_canceled_p, id_call;
 static ID id_url_kw, id_status_kw, id_redirect_count_kw, id_header_data_kw, id_body_kw,
           id_default_charset_kw, id_timings_kw;
 
@@ -129,6 +135,7 @@ struct patron_session {
   char error_buf[CURL_ERROR_SIZE];
   curl_off_t download_byte_limit;
   VALUE progress_proc;
+  VALUE cancellation;                 /* the request's, asked #canceled? (or #call) between waits, or nil */
   VALUE upload_data;                  /* pinned while libcurl reads it through CURLOPT_POSTFIELDS */
   VALUE mime_values;                  /* frozen Strings the multipart fields are read from, or nil */
   VALUE header_buf;                   /* binary String receiving the raw headers */
@@ -202,6 +209,7 @@ static void session_mark(void *ptr) {
   rb_gc_mark_movable(s->debug_io);
   rb_gc_mark_movable(s->socket_ios);
   rb_gc_mark_movable(s->progress_proc);
+  rb_gc_mark_movable(s->cancellation);
   rb_gc_mark_movable(s->header_buf);
   rb_gc_mark_movable(s->body_buf);
   rb_gc_mark_movable(s->upload_io);
@@ -224,6 +232,7 @@ static void session_compact(void *ptr) {
   s->debug_io = rb_gc_location(s->debug_io);
   s->socket_ios = rb_gc_location(s->socket_ios);
   s->progress_proc = rb_gc_location(s->progress_proc);
+  s->cancellation = rb_gc_location(s->cancellation);
   s->header_buf = rb_gc_location(s->header_buf);
   s->body_buf = rb_gc_location(s->body_buf);
   s->upload_io = rb_gc_location(s->upload_io);
@@ -856,6 +865,7 @@ static VALUE session_alloc(VALUE klass) {
   s->debug_io = Qnil;
   s->socket_ios = Qnil;
   s->progress_proc = Qnil;
+  s->cancellation = Qnil;
   s->upload_data = Qnil;
   s->header_buf = Qnil;
   s->body_buf = Qnil;
@@ -1326,6 +1336,7 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
 
   value = request_attr(request, id_progress_callback);
   SESSION_WRITE(s, progress_proc, rb_obj_is_proc(value) ? value : Qnil);
+  SESSION_WRITE(s, cancellation, request_attr(request, id_cancellation));
 
   headers = request_attr(request, id_headers);
   if (RTEST(headers)) {
@@ -1734,6 +1745,15 @@ static void collect_done(struct patron_session *s) {
   }
 }
 
+/* Asked with the GVL held and outside of libcurl, so whatever it raises can unwind as usual */
+static int canceled(struct patron_session *s) {
+  VALUE c = s->cancellation;
+
+  if (NIL_P(c)) return 0;
+  if (rb_respond_to(c, id_canceled_p)) return RTEST(rb_funcallv(c, id_canceled_p, 0, NULL));
+  return RTEST(rb_funcallv(c, id_call, 0, NULL));
+}
+
 static int drive_should_stop(struct patron_session *s, enum drive_until until, long read_from) {
   switch (until) {
     case UNTIL_HEAD: return s->head_complete;
@@ -1752,8 +1772,13 @@ static void drive_transfer(struct patron_session *s, enum drive_until until, lon
   VALUE scheduler = rb_fiber_scheduler_current();
 
   for (;;) {
-    long wait_ms = POLL_TIMEOUT_MS;
+    long wait_ms = NIL_P(s->cancellation) ? POLL_TIMEOUT_MS : CANCELLATION_POLL_MS;
 
+    /* Before the first perform too, so a request canceled in advance never connects */
+    if (canceled(s)) {
+      s->interrupt = INTERRUPT_CANCELED;
+      break;
+    }
     mc = curl_multi_perform(s->multi, &running);
     if (mc != CURLM_OK) rb_raise(ePatronError, "%s", curl_multi_strerror(mc));
     collect_done(s);
@@ -1790,6 +1815,9 @@ static void raise_if_failed(struct patron_session *s, int include_result) {
   }
   if (s->interrupt == INTERRUPT_REWIND_FAILED) {
     raise_curl_error(ePatronError, CURLE_SEND_FAIL_REWIND, "The request body has to be sent again, but it cannot be rewound");
+  }
+  if (s->interrupt == INTERRUPT_CANCELED) {
+    raise_curl_error(eAborted, CURLE_ABORTED_BY_CALLBACK, "Request canceled");
   }
   if (s->interrupt) {
     raise_curl_error(eAborted, CURLE_ABORTED_BY_CALLBACK, "Request interrupted");
@@ -1897,6 +1925,7 @@ static VALUE cleanup(VALUE self) {
   }
 
   SESSION_WRITE(s, progress_proc, Qnil);
+  SESSION_WRITE(s, cancellation, Qnil);
   SESSION_WRITE(s, upload_data, Qnil);
   SESSION_WRITE(s, header_buf, Qnil);
   SESSION_WRITE(s, body_buf, Qnil);
@@ -2291,6 +2320,8 @@ void Init_session_ext(void) {
   id_trace = rb_intern_const("trace");
   id_ivar_curl_code = rb_intern_const("@curl_code");
   id_raise = rb_intern_const("raise");
+  id_canceled_p = rb_intern_const("canceled?");
+  id_call = rb_intern_const("call");
   id_verify_connection = rb_intern_const("verify_connection");
   id_url_kw = rb_intern_const("url");
   id_status_kw = rb_intern_const("status");

@@ -644,7 +644,8 @@ module Patron
     # @param url[String] the URL for the request
     # @param headers[Hash] headers to send along with the request
     # @param options[Hash] any additional Request attributes, plus `:data`, `:file`, `:multipart` and `:query`.
-    #   `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=)
+    #   `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=).
+    #   `:cancellation` applies to this one request only (see Request#cancellation=)
     # @see Patron::Request
     # @return [Patron::Response]
     def request(action, url, headers = {}, *positional, **options)
@@ -719,6 +720,7 @@ module Patron
         url: build_url(url, options[:query]),
         headers: headers,
         multipart: options[:multipart],
+        cancellation: options[:cancellation],
         upload_data: options[:data],
         file_name: options[:file]
       )
