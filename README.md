@@ -96,7 +96,8 @@ sess.post("/users", user: { name: "Tom & Jerry", tags: ["cat", "mouse"] })
 # user%5Bname%5D=Tom%20%26%20Jerry&user%5Btags%5D%5B%5D=cat&user%5Btags%5D%5B%5D=mouse
 ```
 
-A `nil` value is sent as an empty one (`k=`).
+A `nil` value is sent as an empty one (`k=`). The fields of a multipart body are not copied: libcurl
+reads them from the Strings they are given while it sends them.
 
 A failed transfer raises a subclass of `Patron::Error` (`Patron::TimeoutError`, `Patron::ConnectionFailed`,
 `Patron::HostResolutionError` and so on). Every such error carries the libcurl error code as `curl_code`.

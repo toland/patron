@@ -10,6 +10,9 @@
   "libcurl could not escape the string", since that is where `curl_easy_escape` stops. Patron does the
   escaping itself now, into a String sized up front, which is about 7 times faster on a large value and
   needs a third of the memory
+* The fields of a multipart body are read by libcurl from their Strings as it sends them, instead of
+  being copied into libcurl first. A 50MB field no longer costs another 50MB for the duration of the
+  request
 * Fix: the values of a Hash given as `:query` were not escaped. `{ q: "a&b" }` was sent as `q=a&b`, and a
   `+` was read as a space. Values that were escaped by hand to avoid this are escaped twice now
 * Type signatures for Steep and Sorbet, written as RBS comments in `lib/`. The gem ships `sig/` (RBS)
