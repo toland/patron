@@ -1,0 +1,62 @@
+# What ext/patron/session_ext.c defines, which rbs-inline can not see
+
+module Patron
+  def self.libcurl_version: () -> String
+
+  # major, minor and patch of the libcurl Patron was compiled against
+  def self.libcurl_version_exact: () -> [Integer, Integer, Integer]
+
+  def self.libcurl_features: () -> { version: String, ssl_version: String?, libz_version: String?, features: Array[Symbol] }
+
+  class Error
+    @curl_code: Integer?
+  end
+
+  class Request
+    AuthBasic: Integer
+    AuthDigest: Integer
+    AuthAny: Integer
+    SSL_VERSIONS: Hash[String, Integer]
+    HTTP_VERSIONS: Hash[String, Integer]
+  end
+
+  module ProxyType
+    HTTP: Integer
+    HTTP_1_0: Integer
+    HTTPS: Integer
+    SOCKS4: Integer
+    SOCKS5: Integer
+    SOCKS4A: Integer
+    SOCKS5_HOSTNAME: Integer
+  end
+
+  class Session
+    def self.escape: (String value) -> String
+    def self.unescape: (String value) -> String
+
+    def escape: (String value) -> String
+    def unescape: (String value) -> String
+    alias urlencode escape
+    alias urldecode unescape
+
+    # Aborts the request in progress, from any thread or fiber
+    def interrupt: () -> self
+
+    private
+
+    def handle_request: (Request request) -> Response
+    def handle_peer_certificates: (Request request) -> Array[String]
+
+    # status, effective URL, redirect count and the raw header data
+    def transfer_start: (Request request) -> [Integer, String, Integer, String]
+
+    # Bytes placed after the first `kept` of `buf`, or nil at the end of the body
+    def transfer_read: (Integer? maxlen, String buf, ?Integer kept) -> Integer?
+
+    # downloaded and uploaded bytes, timings, whether the body was complete, and the trailer data
+    def transfer_finish: () -> [Integer, Integer, Hash[Symbol, Float], bool, String]?
+
+    def set_cookie_file: (String path) -> void
+    def set_debug_io: (untyped io) -> void
+  end
+end

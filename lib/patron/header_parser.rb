@@ -1,3 +1,4 @@
+# typed: true
 # frozen_string_literal: true
 
 module Patron
@@ -6,6 +7,7 @@ module Patron
     HEADER_LINE_START_RE = /^[^:]+:/
 
     # The status line and header lines of one response
+    # @rbs skip
     SingleResponseHeaders = Data.define(:status_line, :headers)
 
     # Splits the raw header data libcurl hands us into one SingleResponseHeaders per response.
@@ -14,16 +16,15 @@ module Patron
     #
     # @param raw_headers [String] CRLF-delimited header lines, responses separated by empty lines
     # @return [Array<SingleResponseHeaders>]
+    #: (String raw_headers) -> Array[SingleResponseHeaders]
     def self.parse(raw_headers)
-      responses = []
-      current_headers = nil
+      responses = [] #: Array[SingleResponseHeaders]
       raw_headers.each_line do |line|
         if line.match?(HTTP_STATUS_LINE_START_RE)
-          current_headers = []
-          responses << SingleResponseHeaders.new(status_line: line.strip, headers: current_headers)
+          responses << SingleResponseHeaders.new(status_line: line.strip, headers: [])
         elsif line.match?(HEADER_LINE_START_RE)
-          raise Patron::Error, "Header should follow an HTTP status line" unless current_headers
-          current_headers << line.strip
+          current = responses.last or raise Patron::Error, "Header should follow an HTTP status line"
+          current.headers << line.strip
         end
       end
       responses.each { |r| r.headers.freeze }

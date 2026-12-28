@@ -1,0 +1,9 @@
+# Generated from lib/patron/util.rb with RBS::Inline
+
+module Patron
+  module Util
+    # Flattens a (possibly nested) Hash into "key[sub]=value" pairs, Rack style
+    def self?.build_query_pairs_from_hash: (Hash[untyped, untyped] hash, ?bool escape_values, ?String? prefix, ?Array[String] pairs) -> Array[String]
+    def self?.build_query_string_from_hash: (Hash[untyped, untyped] hash, ?bool escape_values) -> String
+  end
+end

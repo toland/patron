@@ -1,3 +1,4 @@
+# typed: true
 # frozen_string_literal: true
 
 module Patron
@@ -19,23 +20,28 @@ module Patron
   class SSEClient
     # One dispatched event. `type` is "message" unless the server sent an `event:` field, `data` is
     # the `data:` lines joined with "\n", `id` the last event ID at the time, or nil.
+    # @rbs skip
     Event = Data.define(:type, :data, :id)
 
     # Raised for a response that is not an event stream: a status other than 200 or 204, or a
     # Content-Type other than text/event-stream. Retrying it is up to the application.
     class UnexpectedResponse < Patron::Error
       # @return [Integer] the HTTP status
+      #: Integer
       attr_reader :status
 
       # @return [Hash] the response headers
+      #: Hash[untyped, untyped]
       attr_reader :headers
 
       # @return [String] up to the first 4 KB of the response body
+      #: String
       attr_reader :body
 
       # @param status [Integer]
       # @param headers [Hash]
       # @param body [String]
+      #: (Integer status, Hash[untyped, untyped] headers, String body) -> void
       def initialize(status, headers, body)
         @status = status
         @headers = headers
@@ -55,17 +61,26 @@ module Patron
     # Events. SSEClient runs one of these over its connections; {SSEClient.parse} runs one over
     # any readable. Keeps the last event ID and the retry interval the stream asked for.
     class Parser
-      BOM = "\xEF\xBB\xBF".b.freeze
+      # @rbs @id_buffer: String?
+      # @rbs @pending: String
+      # @rbs @bom_checked: bool
+      # @rbs @data: Array[String]?
+      # @rbs @event_type: String?
+
+      BOM = "\xEF\xBB\xBF".b.freeze #: String
       LINE_END_RE = /[\r\n]/n
       private_constant :BOM, :LINE_END_RE
 
       # @return [String, nil] the ID of the last event dispatched
+      #: String?
       attr_reader :last_event_id
 
       # @return [Float, nil] seconds from the last `retry:` field, nil when there was none
+      #: Float?
       attr_reader :retry_interval
 
       # @param last_event_id [String, nil] the ID to start from
+      #: (?last_event_id: String?) -> void
       def initialize(last_event_id: nil)
         @last_event_id = last_event_id
         @id_buffer = last_event_id
@@ -77,6 +92,7 @@ module Patron
       # last event ID and the retry interval stay.
       #
       # @return [nil]
+      #: -> void
       def reset
         @pending = String.new(encoding: Encoding::BINARY)
         @bom_checked = false
@@ -90,6 +106,7 @@ module Patron
       # @yieldparam event [Patron::SSEClient::Event]
       # @return [nil]
       # @raise [InvalidEncoding] when an event is not valid UTF-8
+      #: (String bytes) { (Event) -> void } -> nil
       def feed(bytes, &block)
         @pending << bytes
 
@@ -107,6 +124,7 @@ module Patron
       #
       # @yieldparam event [Patron::SSEClient::Event]
       # @return [nil]
+      #: () { (Event) -> void } -> nil
       def finish(&block)
         return unless @pending.end_with?("\r")
         @pending << "\n"
@@ -117,8 +135,9 @@ module Patron
 
       # Takes every complete line off the pending bytes. A "\r" at the very end may be the first
       # half of a "\r\n" whose "\n" is still on the wire, so it waits for more
+      #: () { (Event) -> void } -> nil
       def process_lines(&block)
-        pos = 0
+        pos = 0 #: Integer
         while (line_end = @pending.byteindex(LINE_END_RE, pos))
           if @pending.getbyte(line_end) == 13 # \r
             break if line_end == @pending.bytesize - 1
@@ -126,13 +145,14 @@ module Patron
           else
             terminator = 1
           end
-          process_line(@pending.byteslice(pos, line_end - pos), &block)
+          process_line(@pending.byteslice(pos, line_end - pos).to_s, &block)
           pos = line_end + terminator
         end
         @pending = @pending.byteslice(pos, @pending.bytesize - pos) unless pos.zero?
         nil
       end
 
+      #: (String line) { (Event) -> void } -> void
       def process_line(line, &block)
         return dispatch(&block) if line.empty?
         return if line.start_with?(":")
@@ -147,11 +167,13 @@ module Patron
         end
       end
 
-      def dispatch
+      #: () { (Event) -> void } -> void
+      def dispatch(&)
         @last_event_id = @id_buffer
-        if @data
-          type = @event_type.nil? || @event_type.empty? ? "message" : utf8(@event_type)
-          event = Event.new(type: type, data: utf8(@data.join("\n")), id: @last_event_id)
+        if (data = @data)
+          event_type = @event_type
+          type = event_type.nil? || event_type.empty? ? "message" : utf8(event_type)
+          event = Event.new(type: type, data: utf8(data.join("\n")), id: @last_event_id)
           @data = nil
           @event_type = nil
           yield event
@@ -163,6 +185,7 @@ module Patron
 
       # A browser would put U+FFFD where the bad bytes are; here they end the stream, so that no
       # garbled event gets acted on
+      #: (String str) -> String
       def utf8(str)
         str = str.dup.force_encoding(Encoding::UTF_8)
         raise InvalidEncoding, "The event stream is not valid UTF-8" unless str.valid_encoding?
@@ -170,8 +193,19 @@ module Patron
       end
     end
 
+    # @rbs @url: String
+    # @rbs @headers: Hash[untyped, untyped]
+    # @rbs @idle_timeout: Integer | Float
+    # @rbs @retry_interval: Float
+    # @rbs @max_reconnects: Integer?
+    # @rbs @parser: Parser
+    # @rbs @session: Session
+    # @rbs @closed: bool
+    # @rbs @wakeup: Thread::Queue[Symbol]
+    # @rbs @reconnects: Integer
+
     BODY_EXCERPT_SIZE = 4096
-    CHUNK_SIZE = 16 * 1024
+    CHUNK_SIZE = 16 * 1024 #: Integer
     private_constant :BODY_EXCERPT_SIZE, :CHUNK_SIZE
 
     # Parses an event stream from any readable and yields its events, for the streams SSEClient
@@ -193,6 +227,7 @@ module Patron
     # @yieldparam event [Patron::SSEClient::Event]
     # @return [String, nil] the ID of the last event
     # @raise [InvalidEncoding] when an event is not valid UTF-8
+    #: (untyped stream, ?last_event_id: String?) { (Event) -> void } -> String?
     def self.parse(stream, last_event_id: nil, &block)
       raise ArgumentError, "Patron::SSEClient.parse needs a block" unless block
       parser = Parser.new(last_event_id: last_event_id)
@@ -210,6 +245,7 @@ module Patron
     end
 
     # @return [String, nil] the ID of the last event, sent as Last-Event-ID when reconnecting
+    #: String?
     attr_reader :last_event_id
 
     # @param url [String] the stream URL, relative to the Session's base_url if it has one
@@ -222,6 +258,8 @@ module Patron
     # @param last_event_id [String, nil] the ID to resume from
     # @param session [Patron::Session, nil] the Session to use, for TLS, proxy, authentication,
     #   cookies or base_url. Only `timeout` and `read_timeout` are set, per request.
+    #: (String url, ?headers: Hash[untyped, untyped], ?idle_timeout: Integer | Float, ?retry: Integer | Float, ?max_reconnects: Integer?,
+    #|  ?last_event_id: String?, ?session: Session?) -> void
     def initialize(url, headers: {}, idle_timeout: 60, retry: 3, max_reconnects: nil, last_event_id: nil, session: nil)
       @url = url
       @headers = headers
@@ -244,6 +282,7 @@ module Patron
     # @raise [UnexpectedResponse] for a response that is not an event stream
     # @raise [ReconnectsExhausted] when `max_reconnects` is exceeded
     # @raise [InvalidEncoding] when an event is not valid UTF-8
+    #: () { (Event) -> void } -> nil
     def each_event(&block)
       raise ArgumentError, "Patron::SSEClient#each_event needs a block" unless block
       @reconnects = 0
@@ -259,7 +298,7 @@ module Patron
         break if @closed
 
         @reconnects += 1
-        if @max_reconnects && @reconnects > @max_reconnects
+        if (limit = @max_reconnects) && @reconnects > limit
           raise ReconnectsExhausted, "Gave up on #{@url} after #{@max_reconnects} reconnects without an event"
         end
         @wakeup.pop(timeout: @retry_interval)
@@ -270,6 +309,7 @@ module Patron
     # Stops #each_event, which then returns. Safe to call from another thread or fiber.
     #
     # @return [nil]
+    #: -> nil
     def close
       @closed = true
       @wakeup << :close
@@ -278,16 +318,19 @@ module Patron
     end
 
     # @return [Boolean] whether #close has been called
+    #: -> bool
     def closed? = @closed
 
     private
 
+    #: -> Hash[untyped, untyped]
     def request_headers
       headers = { "Accept" => "text/event-stream", "Cache-Control" => "no-cache" }.merge(@headers)
       headers["Last-Event-ID"] = @last_event_id if @last_event_id
       headers
     end
 
+    #: () { (Event) -> void } -> Symbol?
     def receive_events(&block)
       @session.get_stream(@url, request_headers, timeout: 0, read_timeout: @idle_timeout) do |stream|
         # A #close that came before this request started has been reset along with the transfer
@@ -301,6 +344,7 @@ module Patron
       :eof
     end
 
+    #: (ResponseStream stream) { (Event) -> void } -> void
     def parse(stream, &block)
       buf = String.new(capacity: CHUNK_SIZE, encoding: Encoding::BINARY)
       @parser.reset
@@ -319,7 +363,8 @@ module Patron
       end
     end
 
-    def dispatch(event)
+    #: (Event event) { (Event) -> void } -> void
+    def dispatch(event, &)
       @reconnects = 0
       yield event
     end
