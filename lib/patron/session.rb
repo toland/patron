@@ -852,8 +852,7 @@ module Patron
     #: (untyped data, Hash[untyped, untyped] headers) -> [untyped, Hash[untyped, untyped]]
     def form_encode(data, headers)
       return [data, headers] unless data.is_a?(Hash)
-      encoded = data.map { |k, v| urlencode(k.to_s) + '=' + urlencode(v.to_s) }.join('&')
-      [encoded, headers.merge('Content-Type' => 'application/x-www-form-urlencoded')]
+      [Util.form_encode(data), headers.merge('Content-Type' => 'application/x-www-form-urlencoded')]
     end
 
     #: (untyped url, untyped query) -> String
@@ -870,7 +869,12 @@ module Patron
 
       uri = URI.parse(full_url)
       pairs = uri.query.to_s.split('&')
-      pairs += query.is_a?(Hash) ? Util.build_query_pairs_from_hash(query, true) : query.to_s.split('&')
+      if query.is_a?(Hash)
+        encoded = Util.form_encode(query)
+        pairs << encoded unless encoded.empty?
+      else
+        pairs += query.to_s.split('&')
+      end
       uri.query = pairs.empty? ? nil : pairs.join('&')
       uri.to_s
     end

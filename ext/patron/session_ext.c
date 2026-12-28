@@ -33,6 +33,8 @@
 #include <string.h>
 #include <time.h>
 #include <signal.h>
+
+#include "form_encode.h"
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/select.h>
@@ -128,6 +130,7 @@ struct patron_session {
   curl_off_t download_byte_limit;
   VALUE progress_proc;
   VALUE upload_data;                  /* pinned while libcurl reads it through CURLOPT_POSTFIELDS */
+  VALUE mime_values;                  /* frozen Strings the multipart fields are read from, or nil */
   VALUE header_buf;                   /* binary String receiving the raw headers */
   VALUE body_buf;                     /* binary String receiving the body, or nil when downloading to a file */
   VALUE upload_io;                    /* object responding to #read the body is streamed from, or nil */
@@ -203,6 +206,7 @@ static void session_mark(void *ptr) {
   rb_gc_mark_movable(s->body_buf);
   rb_gc_mark_movable(s->upload_io);
   rb_gc_mark_movable(s->upload_buf);
+  rb_gc_mark_movable(s->mime_values);
   rb_gc_mark_movable(s->pending_errinfo);
   rb_gc_mark_movable(s->read_buf);
   rb_gc_mark_movable(s->overflow);
@@ -224,6 +228,7 @@ static void session_compact(void *ptr) {
   s->body_buf = rb_gc_location(s->body_buf);
   s->upload_io = rb_gc_location(s->upload_io);
   s->upload_buf = rb_gc_location(s->upload_buf);
+  s->mime_values = rb_gc_location(s->mime_values);
   s->pending_errinfo = rb_gc_location(s->pending_errinfo);
   s->read_buf = rb_gc_location(s->read_buf);
   s->overflow = rb_gc_location(s->overflow);
@@ -856,6 +861,7 @@ static VALUE session_alloc(VALUE klass) {
   s->body_buf = Qnil;
   s->upload_io = Qnil;
   s->upload_buf = Qnil;
+  s->mime_values = Qnil;
   s->request_content_length = -1;
   s->pending_errinfo = Qnil;
   s->read_buf = Qnil;
@@ -938,6 +944,47 @@ static VALUE session_escape(VALUE self, VALUE value) {
   if (!escaped) rb_raise(ePatronError, "libcurl could not escape the string");
   result = rb_usascii_str_new_cstr(escaped);
   curl_free(escaped);
+  return result;
+}
+
+static void form_check_pair(VALUE pair) {
+  Check_Type(pair, T_ARRAY);
+  if (RARRAY_LEN(pair) != 2) rb_raise(rb_eArgError, "A form pair must be [key, value]");
+  Check_Type(RARRAY_AREF(pair, 0), T_STRING);
+  Check_Type(RARRAY_AREF(pair, 1), T_STRING);
+}
+
+/* `ctx` points at the pairs Array, which is on the C stack and so does not move. The Strings in it
+ * may, so their pointers are fetched on every call. */
+static patron_bytes form_piece(void *ctx, long index) {
+  VALUE str = RARRAY_AREF(RARRAY_AREF(*(VALUE *)ctx, index / 2), index % 2);
+  patron_bytes b = { (const unsigned char *)RSTRING_PTR(str), RSTRING_LEN(str) };
+  return b;
+}
+
+/*
+ * Percent-encodes `[key, value]` String pairs into "key=value&key=value", escaping the way
+ * {Session.escape} does. The result is sized up front and written once, so a large value costs
+ * one allocation of the final size - curl_easy_escape() would malloc a copy per value, which
+ * then has to be copied again into a Ruby String.
+ *
+ * @param pairs [Array<Array(String, String)>]
+ * @return [String] US-ASCII
+ * @api private
+ */
+static VALUE util_encode_form_pairs(VALUE self, VALUE pairs) {
+  long i, total;
+  VALUE result;
+
+  Check_Type(pairs, T_ARRAY);
+  for (i = 0; i < RARRAY_LEN(pairs); i++) form_check_pair(RARRAY_AREF(pairs, i));
+  total = patron_form_length(form_piece, &pairs, RARRAY_LEN(pairs));
+  if (total < 0) rb_raise(rb_eArgError, "The form is too large to encode");
+
+  /* Allocating may run the GC, which may move the Strings but does not change them, and no Ruby
+   * code runs until the write is done, so they are as long as they were measured to be */
+  result = rb_usascii_str_new(NULL, total);
+  patron_form_write(RSTRING_PTR(result), form_piece, &pairs, RARRAY_LEN(pairs));
   return result;
 }
 
@@ -1027,13 +1074,60 @@ static curl_mimepart *add_mime_part(struct patron_session *s, VALUE key) {
   return part;
 }
 
+/* A multipart field is read straight out of its String, which curl_mime_data() would copy
+ * instead. The String is looked up in mime_values on every read: compaction may move it while
+ * the GVL is released for the poll, so a pointer into it would not stay valid. */
+struct mime_value_reader {
+  struct patron_session *s;
+  long index;     /* into s->mime_values */
+  curl_off_t pos;
+};
+
+static size_t mime_value_read_cb(char *buffer, size_t size, size_t nitems, void *userdata) {
+  struct mime_value_reader *r = userdata;
+  VALUE str = RARRAY_AREF(r->s->mime_values, r->index);
+  curl_off_t left = (curl_off_t)RSTRING_LEN(str) - r->pos;
+  size_t n = size * nitems;
+
+  if (r->s->interrupt) return CURL_READFUNC_ABORT;
+  if (left <= 0) return 0;
+  if ((curl_off_t)n > left) n = (size_t)left;
+  memcpy(buffer, RSTRING_PTR(str) + r->pos, n);
+  r->pos += (curl_off_t)n;
+  return n;
+}
+
+/* libcurl seeks back to resend the body, after a 307 or a 308 */
+static int mime_value_seek_cb(void *userdata, curl_off_t offset, int origin) {
+  struct mime_value_reader *r = userdata;
+  curl_off_t length = (curl_off_t)RSTRING_LEN(RARRAY_AREF(r->s->mime_values, r->index));
+
+  if (origin == SEEK_CUR) offset += r->pos;
+  else if (origin == SEEK_END) offset += length;
+  if (offset < 0 || offset > length) return CURL_SEEKFUNC_FAIL;
+  r->pos = offset;
+  return CURL_SEEKFUNC_OK;
+}
+
 static int each_mime_value(VALUE key, VALUE value, VALUE self) {
   struct patron_session *s = get_session(self);
-  VALUE str = rb_obj_as_string(value);
+  /* Frozen and sharing the bytes of the caller's String, so it costs no copy, and the caller
+   * changing theirs during the transfer does not change what is sent */
+  VALUE str = rb_str_new_frozen(rb_obj_as_string(value));
   curl_mimepart *part = add_mime_part(s, key);
+  struct mime_value_reader *r;
 
-  /* curl_mime_data() copies, so the String may be collected right after this call. */
-  curl_mime_data(part, RSTRING_PTR(str), (size_t)RSTRING_LEN(str));
+  if (NIL_P(s->mime_values)) SESSION_WRITE(s, mime_values, rb_ary_new());
+  rb_ary_push(s->mime_values, str);
+  r = ALLOC(struct mime_value_reader);
+  r->s = s;
+  r->index = RARRAY_LEN(s->mime_values) - 1;
+  r->pos = 0;
+  /* libcurl owns `r` from here on, and frees it with ruby_xfree when the mime is freed */
+  if (curl_mime_data_cb(part, (curl_off_t)RSTRING_LEN(str), mime_value_read_cb, mime_value_seek_cb, ruby_xfree, r) != CURLE_OK) {
+    ruby_xfree(r);
+    rb_raise(ePatronError, "libcurl could not take the multipart field");
+  }
   return ST_CONTINUE;
 }
 
@@ -1792,6 +1886,7 @@ static VALUE cleanup(VALUE self) {
     curl_mime_free(s->mime);
     s->mime = NULL;
   }
+  SESSION_WRITE(s, mime_values, Qnil);
   if (s->headers) {
     curl_slist_free_all(s->headers);
     s->headers = NULL;
@@ -2262,6 +2357,8 @@ void Init_session_ext(void) {
   rb_define_method(cSession, "unescape", session_unescape, 1);
   rb_define_alias(cSession, "urlencode", "escape");
   rb_define_alias(cSession, "urldecode", "unescape");
+
+  rb_define_singleton_method(rb_define_module_under(mPatron, "Util"), "encode_form_pairs", util_encode_form_pairs, 1);
 
   rb_define_private_method(cSession, "handle_request", session_handle_request, 1);
   rb_define_private_method(cSession, "transfer_start", session_transfer_start, 1);

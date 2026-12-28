@@ -577,6 +577,13 @@ describe Patron::Session, :session do
     expect(body['body']).to match(/foo=123/)
   end
 
+  it "sends a nested Hash body the same way through #post and the :data option" do
+    data = { user: { name: "Tom & Jerry", tags: ["a", "b c"] } }
+    expected = "user%5Bname%5D=Tom%20%26%20Jerry&user%5Btags%5D%5B%5D=a&user%5Btags%5D%5B%5D=b%20c"
+    expect(readback(@session.post("/testpost", data).body).body).to eq(expected)
+    expect(readback(@session.request(:put, "/test", {}, data: data).body).body).to eq(expected)
+  end
+
   it "should raise when no data is provided to :post" do
     expect { @session.post("/test", nil) }.to raise_error(ArgumentError)
   end
@@ -878,6 +885,12 @@ describe Patron::Session, :session do
     expect(request.query_string).to be == "q=a%26b%3Dc%2Bd&rate=100%25"
   end
 
+  it "should nest Arrays and Hashes in the :query option" do
+    response = @session.request(:get, "/test", {}, :query => {:ids => [1, 2], :f => {:a => "x"}, :none => []})
+    request = readback(response.body)
+    expect(request.query_string).to be == "ids%5B%5D=1&ids%5B%5D=2&f%5Ba%5D=x"
+  end
+
   it "should merge parameters in the :query option with pre-existing query parameters" do
     response = @session.request(:get, "/test?foo=bar", {}, :query => {:baz => "quux"})
     request = readback(response.body)
@@ -1075,6 +1088,32 @@ describe Patron::Session, :session do
       expect(raw).to include(value)
       expect(raw).to include('name="test_file"; filename="LICENSE"')
       expect(raw).to include(File.read("LICENSE").b)
+    end
+
+    it "sends a large multipart field as it was when the request started, through compaction" do
+      value = Random.new(7).bytes(3 * 1024 * 1024)
+      original = value.dup
+      @session.progress_callback = proc do |_, _, _, ulnow|
+        # The field is read from the caller's bytes while it is sent: changing them must not show,
+        # and compaction must not leave libcurl reading from where the String used to be
+        if ulnow > 0 && !value.frozen?
+          value.replace("changed")
+          value.freeze
+          GC.compact
+        end
+      end
+      raw = readback(@session.post_multipart("/test", { big: value }, {}).body).body.b
+      expect(value).to eq("changed")
+      expect(raw).to include(original)
+    ensure
+      @session.progress_callback = nil
+    end
+
+    it "sends a multipart field again after a 307" do
+      @session.max_redirects = 1
+      raw = readback(@session.post_multipart("/redirect-to?status=307&url=/test", { field: "the value" }, {}).body).body
+      expect(raw).to include('name="field"')
+      expect(raw).to include("the value")
     end
 
     it "refuses to run two requests on one Session from two threads at the same time" do

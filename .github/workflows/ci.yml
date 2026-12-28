@@ -282,3 +282,34 @@ jobs:
       run: bundle exec steep check --severity-level=error
     - name: Sorbet
       run: bundle exec srb tc
+
+  fuzz:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    name: Fuzz the form encoder
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install libcurl and clang
+      run: |
+        sudo apt-get update
+        sudo apt-get -y install libcurl4-openssl-dev clang
+    - uses: ruby/setup-ruby@v1
+      with:
+        ruby-version: "3.4"
+        bundler-cache: true
+    - name: libFuzzer, under ASan and UBSan
+      run: bundle exec rake fuzz
+      env:
+        FUZZ_SECONDS: "180"
+    - name: Random forms against Rack and curl
+      run: bundle exec rake compile && bundle exec rspec spec/form_encoding_spec.rb
+      env:
+        PATRON_FUZZ_ITERATIONS: "200000"
+    - name: Keep what crashed it
+      if: failure()
+      uses: actions/upload-artifact@v7
+      with:
+        name: fuzz-crashes
+        path: tmp/fuzz/crash-*
+        if-no-files-found: ignore

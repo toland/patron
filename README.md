@@ -88,7 +88,16 @@ sess.request(:query, "/search", {"Content-Type" => "application/json"}, data: '{
 
 Every verb can carry a body, given as `data:` or `file:`, except HEAD and TRACE: those raise an
 `ArgumentError` when given one, rather than send the request without it. POST, PUT and PATCH require
-a body. A Hash body is form-encoded, whatever the verb.
+a body. A Hash body is form-encoded, whatever the verb, and so is a Hash given as `query:`. Both nest the
+way Rack does, so a Rails or a Sinatra app reads them back as they were:
+
+```ruby
+sess.post("/users", user: { name: "Tom & Jerry", tags: ["cat", "mouse"] })
+# user%5Bname%5D=Tom%20%26%20Jerry&user%5Btags%5D%5B%5D=cat&user%5Btags%5D%5B%5D=mouse
+```
+
+A `nil` value is sent as an empty one (`k=`). The fields of a multipart body are not copied: libcurl
+reads them from the Strings they are given while it sends them.
 
 A failed transfer raises a subclass of `Patron::Error` (`Patron::TimeoutError`, `Patron::ConnectionFailed`,
 `Patron::HostResolutionError` and so on). Every such error carries the libcurl error code as `curl_code`.
@@ -463,6 +472,17 @@ The two checkers want different things from an assertion, so there are none: whe
 not to be nil, the code says so in a way both can follow (a local instead of an instance variable,
 `Array#fetch`, `String#to_s` on a `String?`). `bundle exec rake types` runs what CI runs: the
 `sig/generated/` check, `rbs validate`, Steep and Sorbet.
+
+## Fuzzing
+
+The form encoder is C, so it is fuzzed: `rake fuzz` runs `fuzz/form_encode_fuzz.c` under libFuzzer,
+AddressSanitizer and UndefinedBehaviorSanitizer for `FUZZ_SECONDS` (60 by default). Apple's clang has no
+libFuzzer, so on macOS point `CLANG` at Homebrew's:
+
+    $ CLANG=$(brew --prefix llvm)/bin/clang bundle exec rake fuzz
+
+`spec/form_encoding_spec.rb` fuzzes it from Ruby as well, with random forms checked against Rack and
+libcurl. `PATRON_FUZZ_ITERATIONS` makes it run longer, and `PATRON_FUZZ_SEED` repeats a run that failed.
 
 ## Requirements
 

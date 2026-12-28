@@ -37,6 +37,19 @@ task :types do
   sh 'srb tc'
 end
 
+desc "Fuzz the C form encoder with libFuzzer, ASan and UBSan. FUZZ_SECONDS=60; CLANG=clang, which " \
+     "on macOS has to be Homebrew's ($(brew --prefix llvm)/bin/clang): Apple's ships no libFuzzer"
+task :fuzz do
+  clang = ENV.fetch("CLANG", "clang")
+  curl_cflags = `curl-config --cflags`.strip
+  curl_libs = `curl-config --libs`.strip
+  mkdir_p "tmp/fuzz/corpus"
+  sh "#{clang} -g -O1 -Wall -Wextra -Werror -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all " \
+     "#{curl_cflags} fuzz/form_encode_fuzz.c #{curl_libs} -o tmp/fuzz/form_encode_fuzz"
+  sh "tmp/fuzz/form_encode_fuzz -max_total_time=#{ENV.fetch('FUZZ_SECONDS', '60')} -max_len=4096 " \
+     "-artifact_prefix=tmp/fuzz/ tmp/fuzz/corpus"
+end
+
 desc "Regenerate sig/generated and commit it if it changed"
 task "types:commit" do
   sh 'script/generate_rbs'

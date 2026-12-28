@@ -232,7 +232,7 @@ module Patron
     #: (untyped data) -> void
     def upload_data=(data)
       @upload_data = if data.is_a?(Hash) && !multipart
-        Util.build_query_string_from_hash(data, true)
+        Util.form_encode(data)
       else
         data
       end
