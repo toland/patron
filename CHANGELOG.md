@@ -5,7 +5,11 @@
   `a%5Bb%5D=1`. Before, an Array went out as its `inspect`, and so did a nested Hash given to `#post` or
   `#post_stream`, while the keys of a `:query` or a `data:` Hash were not escaped. A `nil` value is still
   sent as `k=`. `Util.build_query_pairs_from_hash` and `Util.build_query_string_from_hash` are deprecated
-  in favour of `Util.form_encode`
+  in favour of `Util.form_encode`. Rack's own tests for `build_nested_query` run against it, and it is
+  fuzzed, in C under ASan and UBSan and with random forms checked against Rack and libcurl
+* Fix: nested keys in encodings that do not mix (a UTF-8 key holding a binary or a Shift_JIS one)
+  raised an `Encoding::CompatibilityError`. A Hash or an Array that contains itself raises an
+  `ArgumentError` now, where it recursed until the stack ran out
 * Fix: a form value that escapes to 24MB or more - 8MB of binary, or 24MB of plain text - raised
   "libcurl could not escape the string", since that is where `curl_easy_escape` stops. Patron does the
   escaping itself now, into a String sized up front, which is about 7 times faster on a large value and

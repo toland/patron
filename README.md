@@ -473,6 +473,17 @@ not to be nil, the code says so in a way both can follow (a local instead of an 
 `Array#fetch`, `String#to_s` on a `String?`). `bundle exec rake types` runs what CI runs: the
 `sig/generated/` check, `rbs validate`, Steep and Sorbet.
 
+## Fuzzing
+
+The form encoder is C, so it is fuzzed: `rake fuzz` runs `fuzz/form_encode_fuzz.c` under libFuzzer,
+AddressSanitizer and UndefinedBehaviorSanitizer for `FUZZ_SECONDS` (60 by default). Apple's clang has no
+libFuzzer, so on macOS point `CLANG` at Homebrew's:
+
+    $ CLANG=$(brew --prefix llvm)/bin/clang bundle exec rake fuzz
+
+`spec/form_encoding_spec.rb` fuzzes it from Ruby as well, with random forms checked against Rack and
+libcurl. `PATRON_FUZZ_ITERATIONS` makes it run longer, and `PATRON_FUZZ_SEED` repeats a run that failed.
+
 ## Requirements
 
 Patron 1.0 and up requires Ruby 3.3 or newer and libcurl 7.81.0 or newer (Ubuntu 22.04 and up,

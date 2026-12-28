@@ -7,15 +7,15 @@ module Patron
     # except that `nil` is sent as an empty value ("k="), as Patron always did, and not as a bare
     # key. Keys and values are escaped like {Session.escape} does it.
     #
-    # @param hash [Hash]
     # @return [String]
     def self?.form_encode: (Hash[untyped, untyped] hash) -> String
 
     # The `[key, value]` String pairs of a nested Hash or Array, Rack style. The values that are
-    # Strings already are not copied
+    # Strings already are not copied. `enclosing` holds the Hashes and Arrays `value` is inside of, so
+    # that one which contains itself raises rather than recursing until the stack runs out
     #
     # @api private
-    def self?.form_pairs: (untyped value, String? prefix, Array[[ String, String ]] pairs) -> Array[[ String, String ]]
+    def self?.form_pairs: (untyped value, String? prefix, Array[[ String, String ]] pairs, Array[untyped] enclosing) -> Array[[ String, String ]]
 
     # Flattens a (possibly nested) Hash into "key[sub]=value" pairs, Rack style
     #
