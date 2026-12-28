@@ -16,6 +16,8 @@ module Patron
   def self.libcurl_features; end
 
   module Util
+    include ::Kernel
+
     sig { params(pairs: T::Array[[String, String]]).returns(String) }
     def self.encode_form_pairs(pairs); end
   end
