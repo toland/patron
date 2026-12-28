@@ -4,7 +4,7 @@
   at the time. Give `#request`, `#stream`, `#get_stream` or `#build_request` an object with `canceled?`
   (as `Concurrent::Cancellation` from concurrent-ruby-edge has) or a callable. A request canceled in
   advance aborts without connecting, and one canceled from another thread, fiber or Ractor raises
-  `Patron::Aborted` within about 50 ms, during connect and the TLS handshake as well. A late cancel
+  `Patron::Aborted` within about 16 ms, during connect and the TLS handshake as well. A late cancel
   never reaches the next request, and none is lost the way an `#interrupt` that lands just before a
   request starts is
 * `Session#cancellation=` sets one for every request of the Session, the verb helpers included, the

@@ -57,7 +57,7 @@
 
 /* Nothing wakes the poll when a request's cancellation fires, so with one attached we wake
  * ourselves this often to ask it */
-#define CANCELLATION_POLL_MS 50
+#define CANCELLATION_POLL_MS 16
 
 #define BODY_BUFFER_INITIAL_CAPACITY (16 * 1024)
 #define HEADER_BUFFER_INITIAL_CAPACITY 1024
@@ -1749,7 +1749,6 @@ static void collect_done(struct patron_session *s) {
 static int canceled(struct patron_session *s) {
   VALUE c = s->cancellation;
 
-  if (NIL_P(c)) return 0;
   if (rb_respond_to(c, id_canceled_p)) return RTEST(rb_funcallv(c, id_canceled_p, 0, NULL));
   return RTEST(rb_funcallv(c, id_call, 0, NULL));
 }
@@ -1775,7 +1774,7 @@ static void drive_transfer(struct patron_session *s, enum drive_until until, lon
     long wait_ms = NIL_P(s->cancellation) ? POLL_TIMEOUT_MS : CANCELLATION_POLL_MS;
 
     /* Before the first perform too, so a request canceled in advance never connects */
-    if (canceled(s)) {
+    if (!NIL_P(s->cancellation) && canceled(s)) {
       s->interrupt = INTERRUPT_CANCELED;
       break;
     }

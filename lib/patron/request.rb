@@ -217,7 +217,7 @@ module Patron
     end
 
     # Sets what may cancel this request. It is asked whether it is canceled before anything is sent, and then
-    # at least every 50 ms until the transfer is over (a stream included), from the thread performing the
+    # at least every 16 ms until the transfer is over (a stream included), from the thread performing the
     # request. Once it answers true the transfer is dropped and Patron::Aborted is raised. One that fires
     # after the request is over does nothing to it, and the Session forgets it then, unless it is the
     # Session's own #cancellation. Session#interrupt is unaffected and works with or without one.
