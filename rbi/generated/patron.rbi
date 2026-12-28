@@ -353,6 +353,12 @@ module Patron
     sig { params(attributes: T.untyped).returns(T.untyped) }
     def self.check_one_way_to_trust_cas(attributes); end
 
+    # _@param_ `cancellation`
+    # 
+    # _@return_ — the cancellation
+    sig { params(cancellation: T.untyped).returns(T.untyped) }
+    def self.check_cancellation(cancellation); end
+
     # _@return_ — the "user:password" pair for HTTP authentication, or nil when either is missing
     sig { returns(T.nilable(String)) }
     def credentials; end
@@ -698,7 +704,7 @@ module Patron
   force_ipv4 max_redirects username password proxy proxy_type no_proxy auth_type insecure ssl_version http_version
   cert_bundle_path ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
   download_byte_limit progress_callback read_timeout cert_directory_path verify_hostname client_cert client_key
-  cert_bundle cert_store ciphers
+  cert_bundle cert_store ciphers cancellation
 ].freeze, T.untyped)
     CA_OPTIONS = T.let([*Request::LIBCURL_CA_ATTRIBUTES, :cert_store].freeze, T.untyped)
 
@@ -986,7 +992,7 @@ module Patron
     # 
     # _@param_ `headers` — headers to send along with the request
     # 
-    # _@param_ `options` — any additional Request attributes, plus `:data`, `:file`, `:multipart` and `:query`. `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=). `:cancellation` applies to this one request only (see Request#cancellation=)
+    # _@param_ `options` — any additional Request attributes, plus `:data`, `:file`, `:multipart` and `:query`. `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=). `:cancellation` replaces #cancellation for this one request (see Request#cancellation=)
     # 
     # _@see_ `Patron::Request`
     sig do
@@ -1665,6 +1671,20 @@ module Patron
     # request with Patron::Aborted.
     sig { params(value: T.untyped).returns(T.untyped) }
     def progress_callback=(value); end
+
+    # _@return_ — what may cancel the requests of this Session, taken by every request
+    # as it is built, so a request in flight keeps the one it started with. A `cancellation:` given to one
+    # request, nil included, replaces it for that request. A copy made with #dup or #clone shares it.
+    # Defaults to nil. See Request#cancellation= for what it gets asked and when
+    sig { returns(T.untyped) }
+    def cancellation; end
+
+    # _@return_ — what may cancel the requests of this Session, taken by every request
+    # as it is built, so a request in flight keeps the one it started with. A `cancellation:` given to one
+    # request, nil included, replaces it for that request. A copy made with #dup or #clone shares it.
+    # Defaults to nil. See Request#cancellation= for what it gets asked and when
+    sig { params(value: T.untyped).returns(T.untyped) }
+    def cancellation=(value); end
   end
 
   # Represents the response from the HTTP server.

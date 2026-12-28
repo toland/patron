@@ -218,9 +218,9 @@ module Patron
 
     # Sets what may cancel this request. It is asked whether it is canceled before anything is sent, and then
     # at least every 50 ms until the transfer is over (a stream included), from the thread performing the
-    # request. Once it answers true the transfer is dropped and Patron::Aborted is raised. A cancellation that
-    # fires after the request is over affects nothing, and a Session never keeps one around for the next
-    # request. Session#interrupt is unaffected and still works with or without one.
+    # request. Once it answers true the transfer is dropped and Patron::Aborted is raised. One that fires
+    # after the request is over does nothing to it, and the Session forgets it then, unless it is the
+    # Session's own #cancellation. Session#interrupt is unaffected and works with or without one.
     #
     # Anything with a `canceled?` will do, a Concurrent::Cancellation for one, and so will a callable
     #
@@ -232,10 +232,18 @@ module Patron
     # @param cancellation [#canceled?, #call, nil]
     # @raise [ArgumentError] when it responds to neither
     def cancellation=(cancellation)
+      @cancellation = Request.check_cancellation(cancellation)
+    end
+
+    # @api private
+    # @param cancellation [Object]
+    # @return [#canceled?, #call, nil] the cancellation
+    # @raise [ArgumentError] when it responds to neither
+    def self.check_cancellation(cancellation)
       unless cancellation.nil? || cancellation.respond_to?(:canceled?) || cancellation.respond_to?(:call)
         raise ArgumentError, "A cancellation must respond to #canceled? or #call, got #{cancellation.inspect}"
       end
-      @cancellation = cancellation
+      cancellation
     end
 
     # @param count [Integer] -1 for unlimited, 0 to not follow redirects

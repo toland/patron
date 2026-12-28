@@ -297,6 +297,11 @@ module Patron
 
     def self.check_one_way_to_trust_cas: (untyped attributes) -> untyped
 
+    # _@param_ `cancellation`
+    # 
+    # _@return_ — the cancellation
+    def self.check_cancellation: (untyped cancellation) -> untyped
+
     # _@return_ — the "user:password" pair for HTTP authentication, or nil when either is missing
     def credentials: () -> String?
 
@@ -688,7 +693,7 @@ module Patron
     # 
     # _@param_ `headers` — headers to send along with the request
     # 
-    # _@param_ `options` — any additional Request attributes, plus `:data`, `:file`, `:multipart` and `:query`. `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=). `:cancellation` applies to this one request only (see Request#cancellation=)
+    # _@param_ `options` — any additional Request attributes, plus `:data`, `:file`, `:multipart` and `:query`. `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=). `:cancellation` replaces #cancellation for this one request (see Request#cancellation=)
     # 
     # _@see_ `Patron::Request`
     def request: (
@@ -1020,6 +1025,12 @@ module Patron
     # All these arguments are in bytes. Returning `false` from the callback aborts the
     # request with Patron::Aborted.
     attr_accessor progress_callback: untyped
+
+    # _@return_ — what may cancel the requests of this Session, taken by every request
+    # as it is built, so a request in flight keeps the one it started with. A `cancellation:` given to one
+    # request, nil included, replaces it for that request. A copy made with #dup or #clone shares it.
+    # Defaults to nil. See Request#cancellation= for what it gets asked and when
+    attr_accessor cancellation: untyped
   end
 
   # Represents the response from the HTTP server.

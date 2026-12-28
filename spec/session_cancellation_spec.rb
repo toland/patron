@@ -2,8 +2,9 @@
 
 require 'async'
 require 'socket'
+require 'tmpdir'
 
-describe "Patron::Request#cancellation", :session do
+describe "Cancelling a request", :session do
   let(:base_url) { "http://localhost:#{HTTP_PORT}" }
   let(:session) { Patron::Session.new(base_url: base_url, timeout: 10) }
 
@@ -26,10 +27,6 @@ describe "Patron::Request#cancellation", :session do
     expect(Patron::Request.new(cancellation: nil).cancellation).to be_nil
   end
 
-  it "is not a Session attribute, so it never outlives the request it was given to" do
-    expect(Patron::Session.new).not_to respond_to(:cancellation=)
-    expect(session.build_request(:get, "/test").cancellation).to be_nil
-  end
 
   it "aborts a request canceled in advance without connecting" do
     listener = TCPServer.new("127.0.0.1", 0)
@@ -152,5 +149,80 @@ describe "Patron::Request#cancellation", :session do
     expect(outcome[1]).to be < 1.5
   ensure
     Warning[:experimental] = was unless was.nil?
+  end
+
+  describe "set on the Session" do
+    it "is nil by default, is checked like the Request's, and nil turns it off again" do
+      expect(session.cancellation).to be_nil
+      expect(session.build_request(:get, "/test").cancellation).to be_nil
+      expect { session.cancellation = Object.new }.to raise_error(ArgumentError, /canceled\? or #call/)
+      expect { Patron::Session.new(cancellation: 42) }.to raise_error(ArgumentError)
+
+      session.cancellation = LateCancellation.new.tap(&:cancel!)
+      expect { session.get("/test") }.to raise_error(Patron::Aborted, "Request canceled")
+      session.cancellation = nil
+      expect(session.get("/test").status).to eq(200)
+    end
+
+    it "reaches the verb helpers, the streams and the downloads", :timing do
+      session.cancellation = LateCancellation.new.tap(&:cancel!)
+      expect { session.get("/test", "X-Braceless" => "yes") }.to raise_error(Patron::Aborted)
+      expect { session.post("/test", "a=1") }.to raise_error(Patron::Aborted)
+      expect { session.put("/test", "a=1") }.to raise_error(Patron::Aborted)
+      expect { session.head("/test") }.to raise_error(Patron::Aborted)
+      expect { session.get_stream("/test") { |s| s.read } }.to raise_error(Patron::Aborted)
+      expect { session.stream(:get, "/test") { |s| s.read } }.to raise_error(Patron::Aborted)
+      Dir.mktmpdir do |dir|
+        expect { session.get_file("/test", File.join(dir, "body")) }.to raise_error(Patron::Aborted)
+      end
+
+      session.cancellation = LateCancellation.new(0.3)
+      started = monotonic
+      expect { session.get("/slow") }.to raise_error(Patron::Aborted)
+      expect(monotonic - started).to be < 1.5
+    end
+
+    it "gives way to one given to the request, nil included" do
+      session.cancellation = LateCancellation.new.tap(&:cancel!)
+      expect(session.request(:get, "/test", {}, cancellation: LateCancellation.new).status).to eq(200)
+      expect(session.request(:get, "/test", {}, cancellation: nil).status).to eq(200)
+      expect(session.build_request(:get, "/test", cancellation: nil).cancellation).to be_nil
+
+      session.cancellation = nil
+      expect {
+        session.request(:get, "/test", {}, cancellation: LateCancellation.new.tap(&:cancel!))
+      }.to raise_error(Patron::Aborted)
+    end
+
+    it "is taken when the request is built, so changing it leaves a request in flight alone", :timing do
+      session.cancellation = LateCancellation.new
+      swapper = Thread.new { sleep 0.2; session.cancellation = LateCancellation.new.tap(&:cancel!) }
+      expect(session.get("/timeout?millis=600").status).to eq(200)
+      swapper.join
+      expect { session.get("/test") }.to raise_error(Patron::Aborted)
+    end
+
+    it "is shared by a copy of the Session, and shown by inspect" do
+      cancellation = LateCancellation.new
+      session.cancellation = cancellation
+      expect(session.dup.cancellation).to be(cancellation)
+      expect(session.clone.cancellation).to be(cancellation)
+      expect(session.inspect).to include("cancellation=#<LateCancellation")
+    end
+
+    it "survives a GC compaction while a request holds it" do
+      skip "no compaction on this Ruby" unless GC.respond_to?(:verify_compaction_references)
+      canceled = false
+      session.cancellation = -> { canceled }
+      compactor = Thread.new do
+        sleep 0.1
+        GC.verify_compaction_references(expand_heap: true, toward: :empty)
+        canceled = true
+      rescue NotImplementedError
+        canceled = true
+      end
+      expect { session.get("/slow") }.to raise_error(Patron::Aborted)
+      compactor.join
+    end
   end
 end

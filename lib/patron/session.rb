@@ -345,6 +345,18 @@ module Patron
     #    request with Patron::Aborted.
     attr_accessor :progress_callback
 
+    # @return [#canceled?, #call, nil] what may cancel the requests of this Session, taken by every request
+    #    as it is built, so a request in flight keeps the one it started with. A `cancellation:` given to one
+    #    request, nil included, replaces it for that request. A copy made with #dup or #clone shares it.
+    #    Defaults to nil. See Request#cancellation= for what it gets asked and when
+    attr_reader :cancellation
+
+    # @param cancellation [#canceled?, #call, nil]
+    # @raise [ArgumentError] when it responds to neither
+    def cancellation=(cancellation)
+      @cancellation = Request.check_cancellation(cancellation)
+    end
+
     # Create a new Session object for performing requests.
     #
     # @param options [Hash] the writable attributes of the Session, by name
@@ -645,7 +657,7 @@ module Patron
     # @param headers[Hash] headers to send along with the request
     # @param options[Hash] any additional Request attributes, plus `:data`, `:file`, `:multipart` and `:query`.
     #   `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=).
-    #   `:cancellation` applies to this one request only (see Request#cancellation=)
+    #   `:cancellation` replaces #cancellation for this one request (see Request#cancellation=)
     # @see Patron::Request
     # @return [Patron::Response]
     def request(action, url, headers = {}, *positional, **options)
@@ -720,7 +732,6 @@ module Patron
         url: build_url(url, options[:query]),
         headers: headers,
         multipart: options[:multipart],
-        cancellation: options[:cancellation],
         upload_data: options[:data],
         file_name: options[:file]
       )
@@ -734,7 +745,7 @@ module Patron
       force_ipv4 max_redirects username password proxy proxy_type no_proxy auth_type insecure ssl_version http_version
       cert_bundle_path ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
       download_byte_limit progress_callback read_timeout cert_directory_path verify_hostname client_cert client_key
-      cert_bundle cert_store ciphers
+      cert_bundle cert_store ciphers cancellation
     ].freeze
     private_constant :REQUEST_ATTRIBUTES_FROM_SESSION
 
