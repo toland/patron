@@ -1,5 +1,7 @@
 ### Unreleased
 
+* Fix: the values of a Hash given as `:query` were not escaped. `{ q: "a&b" }` was sent as `q=a&b`, and a
+  `+` was read as a space. Values that were escaped by hand to avoid this are escaped twice now
 * Type signatures for Steep and Sorbet, written as RBS comments in `lib/`. The gem ships `sig/` (RBS)
   and `rbi/patron.rbi`, which Tapioca merges into the RBI it makes from the comments. See "Type checking"
   in the README

@@ -872,6 +872,12 @@ describe Patron::Session, :session do
     expect(request.path + '?' + request.query_string).to be == "/test?foo=bar"
   end
 
+  it "should escape the values of a Hash in the :query option" do
+    response = @session.request(:get, "/test", {}, :query => {:q => "a&b=c+d", :rate => "100%"})
+    request = readback(response.body)
+    expect(request.query_string).to be == "q=a%26b%3Dc%2Bd&rate=100%25"
+  end
+
   it "should merge parameters in the :query option with pre-existing query parameters" do
     response = @session.request(:get, "/test?foo=bar", {}, :query => {:baz => "quux"})
     request = readback(response.body)

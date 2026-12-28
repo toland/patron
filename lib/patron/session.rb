@@ -870,7 +870,7 @@ module Patron
 
       uri = URI.parse(full_url)
       pairs = uri.query.to_s.split('&')
-      pairs += query.is_a?(Hash) ? Util.build_query_pairs_from_hash(query) : query.to_s.split('&')
+      pairs += query.is_a?(Hash) ? Util.build_query_pairs_from_hash(query, true) : query.to_s.split('&')
       uri.query = pairs.empty? ? nil : pairs.join('&')
       uri.to_s
     end
