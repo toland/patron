@@ -88,7 +88,15 @@ sess.request(:query, "/search", {"Content-Type" => "application/json"}, data: '{
 
 Every verb can carry a body, given as `data:` or `file:`, except HEAD and TRACE: those raise an
 `ArgumentError` when given one, rather than send the request without it. POST, PUT and PATCH require
-a body. A Hash body is form-encoded, whatever the verb.
+a body. A Hash body is form-encoded, whatever the verb, and so is a Hash given as `query:`. Both nest the
+way Rack does, so a Rails or a Sinatra app reads them back as they were:
+
+```ruby
+sess.post("/users", user: { name: "Tom & Jerry", tags: ["cat", "mouse"] })
+# user%5Bname%5D=Tom%20%26%20Jerry&user%5Btags%5D%5B%5D=cat&user%5Btags%5D%5B%5D=mouse
+```
+
+A `nil` value is sent as an empty one (`k=`).
 
 A failed transfer raises a subclass of `Patron::Error` (`Patron::TimeoutError`, `Patron::ConnectionFailed`,
 `Patron::HostResolutionError` and so on). Every such error carries the libcurl error code as `curl_code`.

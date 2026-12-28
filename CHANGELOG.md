@@ -1,5 +1,15 @@
 ### Unreleased
 
+* A Hash body and a Hash `:query` are encoded the same way now, whichever method takes them, and nest
+  the way Rack does: `{ ids: [1, 2] }` is `ids%5B%5D=1&ids%5B%5D=2`, and a Hash inside a `#post` body is
+  `a%5Bb%5D=1`. Before, an Array went out as its `inspect`, and so did a nested Hash given to `#post` or
+  `#post_stream`, while the keys of a `:query` or a `data:` Hash were not escaped. A `nil` value is still
+  sent as `k=`. `Util.build_query_pairs_from_hash` and `Util.build_query_string_from_hash` are deprecated
+  in favour of `Util.form_encode`
+* Fix: a form value that escapes to 24MB or more - 8MB of binary, or 24MB of plain text - raised
+  "libcurl could not escape the string", since that is where `curl_easy_escape` stops. Patron does the
+  escaping itself now, into a String sized up front, which is about 7 times faster on a large value and
+  needs a third of the memory
 * Fix: the values of a Hash given as `:query` were not escaped. `{ q: "a&b" }` was sent as `q=a&b`, and a
   `+` was read as a space. Values that were escaped by hand to avoid this are escaped twice now
 * Type signatures for Steep and Sorbet, written as RBS comments in `lib/`. The gem ships `sig/` (RBS)

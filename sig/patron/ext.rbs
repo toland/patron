@@ -8,6 +8,10 @@ module Patron
 
   def self.libcurl_features: () -> { version: String, ssl_version: String?, libz_version: String?, features: Array[Symbol] }
 
+  module Util
+    def self.encode_form_pairs: (Array[[String, String]] pairs) -> String
+  end
+
   class Error
     @curl_code: Integer?
   end

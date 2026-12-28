@@ -577,6 +577,13 @@ describe Patron::Session, :session do
     expect(body['body']).to match(/foo=123/)
   end
 
+  it "sends a nested Hash body the same way through #post and the :data option" do
+    data = { user: { name: "Tom & Jerry", tags: ["a", "b c"] } }
+    expected = "user%5Bname%5D=Tom%20%26%20Jerry&user%5Btags%5D%5B%5D=a&user%5Btags%5D%5B%5D=b%20c"
+    expect(readback(@session.post("/testpost", data).body).body).to eq(expected)
+    expect(readback(@session.request(:put, "/test", {}, data: data).body).body).to eq(expected)
+  end
+
   it "should raise when no data is provided to :post" do
     expect { @session.post("/test", nil) }.to raise_error(ArgumentError)
   end
@@ -876,6 +883,12 @@ describe Patron::Session, :session do
     response = @session.request(:get, "/test", {}, :query => {:q => "a&b=c+d", :rate => "100%"})
     request = readback(response.body)
     expect(request.query_string).to be == "q=a%26b%3Dc%2Bd&rate=100%25"
+  end
+
+  it "should nest Arrays and Hashes in the :query option" do
+    response = @session.request(:get, "/test", {}, :query => {:ids => [1, 2], :f => {:a => "x"}, :none => []})
+    request = readback(response.body)
+    expect(request.query_string).to be == "ids%5B%5D=1&ids%5B%5D=2&f%5Ba%5D=x"
   end
 
   it "should merge parameters in the :query option with pre-existing query parameters" do

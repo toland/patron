@@ -15,6 +15,11 @@ module Patron
   sig { returns(T::Hash[Symbol, T.untyped]) }
   def self.libcurl_features; end
 
+  module Util
+    sig { params(pairs: T::Array[[String, String]]).returns(String) }
+    def self.encode_form_pairs(pairs); end
+  end
+
   module ProxyType
     HTTP = T.let(T.unsafe(nil), Integer)
     HTTP_1_0 = T.let(T.unsafe(nil), Integer)

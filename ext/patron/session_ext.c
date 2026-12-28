@@ -941,6 +941,96 @@ static VALUE session_escape(VALUE self, VALUE value) {
   return result;
 }
 
+/* The RFC 3986 unreserved bytes, the ones curl_easy_escape() lets through. Filled in by Init and
+ * only read after that, so Ractors may share it. */
+static char form_unreserved[256];
+
+static void init_form_unreserved(void) {
+  int c;
+
+  for (c = 0; c < 256; c++) form_unreserved[c] = (char)(ISALNUM(c) || c == '-' || c == '.' || c == '_' || c == '~');
+}
+
+static void form_check_pair(VALUE pair) {
+  Check_Type(pair, T_ARRAY);
+  if (RARRAY_LEN(pair) != 2) rb_raise(rb_eArgError, "A form pair must be [key, value]");
+  Check_Type(RARRAY_AREF(pair, 0), T_STRING);
+  Check_Type(RARRAY_AREF(pair, 1), T_STRING);
+}
+
+static long form_escaped_length(VALUE str) {
+  const unsigned char *p = (const unsigned char *)RSTRING_PTR(str);
+  long i, n = RSTRING_LEN(str), escaped = 0;
+
+  for (i = 0; i < n; i++) escaped += !form_unreserved[p[i]];
+  if (escaped > (LONG_MAX - n) / 2) rb_raise(rb_eArgError, "The form is too large to encode");
+  return n + 2 * escaped;
+}
+
+static char *form_escape_into(char *out, VALUE str) {
+  static const char hex[] = "0123456789ABCDEF";
+  const unsigned char *p = (const unsigned char *)RSTRING_PTR(str);
+  long i, n = RSTRING_LEN(str);
+
+  for (i = 0; i < n; i++) {
+    if (form_unreserved[p[i]]) {
+      *out++ = (char)p[i];
+    } else {
+      *out++ = '%';
+      *out++ = hex[p[i] >> 4];
+      *out++ = hex[p[i] & 15];
+    }
+  }
+  return out;
+}
+
+/*
+ * Percent-encodes `[key, value]` String pairs into "key=value&key=value", escaping the way
+ * {Session.escape} does. The result is sized up front and written once, so a large value costs
+ * one allocation of the final size - curl_easy_escape() would malloc a copy per value, which
+ * then has to be copied again into a Ruby String.
+ *
+ * @param pairs [Array<Array(String, String)>]
+ * @return [String] US-ASCII
+ * @api private
+ */
+static VALUE util_encode_form_pairs(VALUE self, VALUE pairs) {
+  long i, count, total = 0;
+  VALUE result;
+  char *out;
+
+  Check_Type(pairs, T_ARRAY);
+  count = RARRAY_LEN(pairs);
+  for (i = 0; i < count; i++) {
+    VALUE pair = RARRAY_AREF(pairs, i);
+    long key_length, value_length;
+
+    form_check_pair(pair);
+    key_length = form_escaped_length(RARRAY_AREF(pair, 0));
+    value_length = form_escaped_length(RARRAY_AREF(pair, 1));
+    if (key_length > LONG_MAX - 2 - total || value_length > LONG_MAX - 2 - total - key_length) {
+      rb_raise(rb_eArgError, "The form is too large to encode");
+    }
+    total += key_length + value_length + 2; /* the "=" and the "&" */
+  }
+  if (count > 0) total -= 1; /* no "&" after the last pair */
+
+  /* Allocating may run the GC, which may move the Strings, so their pointers are taken anew
+   * below. It does not change them, and no Ruby code runs until the loop is done, so they are as
+   * long as they were measured to be. */
+  result = rb_usascii_str_new(NULL, total);
+  out = RSTRING_PTR(result);
+  for (i = 0; i < count; i++) {
+    VALUE pair = RARRAY_AREF(pairs, i);
+
+    if (i > 0) *out++ = '&';
+    out = form_escape_into(out, RARRAY_AREF(pair, 0));
+    *out++ = '=';
+    out = form_escape_into(out, RARRAY_AREF(pair, 1));
+  }
+  return result;
+}
+
 /*
  * URL-unescapes a String using libcurl. The result is binary, since percent-escapes can
  * encode arbitrary bytes.
@@ -2262,6 +2352,9 @@ void Init_session_ext(void) {
   rb_define_method(cSession, "unescape", session_unescape, 1);
   rb_define_alias(cSession, "urlencode", "escape");
   rb_define_alias(cSession, "urldecode", "unescape");
+
+  init_form_unreserved();
+  rb_define_singleton_method(rb_define_module_under(mPatron, "Util"), "encode_form_pairs", util_encode_form_pairs, 1);
 
   rb_define_private_method(cSession, "handle_request", session_handle_request, 1);
   rb_define_private_method(cSession, "transfer_start", session_transfer_start, 1);
