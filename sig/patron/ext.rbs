@@ -1,4 +1,5 @@
-# What ext/patron/session_ext.c defines, which rbs-inline can not see
+# What ext/patron/session_ext.c defines, which script/generate_types does not read: sord loses the
+# parameters of C methods
 
 module Patron
   def self.libcurl_version: () -> String

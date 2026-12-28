@@ -1,0 +1,51 @@
+# The instance variables that no attr_* gives a type, which YARD has no way to document
+
+module Patron
+  class Response
+    @decoded_body: String?
+    @inspectable_body: String?
+  end
+
+  module ResponseDecoding
+    @body: String?
+  end
+
+  class ResponseStream
+    @tail: Array[untyped]?
+    @peeked: String?
+    @eof: bool
+    @closed: bool
+    @default_charset: String?
+    @session: Session
+  end
+
+  class Session
+    @debug_io: untyped
+    @cookie_file_path: String?
+  end
+
+  class SSEClient::Parser
+    @event_type: String?
+    @data: Array[String]?
+    @bom_checked: bool
+    @pending: String
+    @id_buffer: String?
+  end
+
+  class SSEClient
+    @reconnects: Integer
+    @wakeup: Thread::Queue[Symbol]
+    @closed: bool
+    @session: Session
+    @parser: Parser
+    @max_reconnects: Integer?
+    @retry_interval: Float
+    @idle_timeout: Integer | Float
+    @headers: Hash[untyped, untyped]
+    @url: String
+  end
+
+  class TransferStats
+    @complete: bool
+  end
+end

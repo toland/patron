@@ -19,116 +19,65 @@ module Patron
       automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
       upload_data file_name multipart read_timeout cert_directory_path verify_hostname client_cert client_key
       cert_bundle cert_store ciphers
-    ].freeze #: Array[Symbol]
+    ].freeze
 
     # The two ways to name the CAs to trust, see Session#cert_store
-    LIBCURL_CA_ATTRIBUTES = %i[cert_bundle_path cert_directory_path cert_bundle].freeze #: Array[Symbol]
+    LIBCURL_CA_ATTRIBUTES = %i[cert_bundle_path cert_directory_path cert_bundle].freeze
 
     # Any HTTP token works as a verb; the ones libcurl does not know natively are sent as custom requests
     ACTION_RE = /\A[A-Za-z][A-Za-z0-9-]*\z/
 
     # Attributes without validation of their own
-    #: String?
-    attr_accessor :url
-    #: String?
-    attr_accessor :username
-    #: String?
-    attr_accessor :password
-    #: String?
-    attr_accessor :file_name
-    #: String?
-    attr_accessor :proxy
-    #: String?
-    attr_accessor :no_proxy
-    #: String?
-    attr_accessor :ssl_version
-    #: String?
-    attr_accessor :http_version
-    #: String?
-    attr_accessor :ssl_key_password
 
-    #: Integer?
-    attr_accessor :proxy_type
-    #: Integer?
-    attr_accessor :dns_cache_timeout
-    #: Integer?
-    attr_accessor :download_byte_limit
-    #: Integer?
-    attr_accessor :low_speed_time
-    #: Integer?
-    attr_accessor :low_speed_limit
+    # @return [String, nil]
+    attr_accessor :url, :username, :password, :file_name, :proxy, :no_proxy, :ssl_version, :http_version,
+                  :ssl_key_password
 
-    #: bool?
-    attr_accessor :insecure
-    #: bool?
-    attr_accessor :ignore_content_length
-    #: bool?
-    attr_accessor :multipart
-    #: bool?
-    attr_accessor :automatic_content_encoding
-    #: bool?
-    attr_accessor :force_ipv4
-    #: bool?
-    attr_accessor :verify_hostname
+    # @return [Integer, nil]
+    attr_accessor :proxy_type, :dns_cache_timeout, :download_byte_limit, :low_speed_time, :low_speed_limit
 
-    #: (String | Pathname)?
-    attr_accessor :ssl_cert
-    #: (String | Pathname)?
-    attr_accessor :ssl_key
+    # @return [Boolean, nil]
+    attr_accessor :insecure, :ignore_content_length, :multipart, :automatic_content_encoding, :force_ipv4,
+                  :verify_hostname
 
-    #: (String | Symbol)?
+    # @return [String, Pathname, nil] the PEM text, or a path to it
+    attr_accessor :ssl_cert, :ssl_key
+
+    # @return [String, Symbol, nil]
     attr_accessor :ssl_cert_type
 
-    # Anything that responds to `call(dltotal, dlnow, ultotal, ulnow)`
-    #: untyped
+    # @return [#call, nil] called with `(dltotal, dlnow, ultotal, ulnow)`
     attr_accessor :progress_callback
 
-    #: Symbol
     attr_reader :action
 
-    #: Hash[untyped, untyped]
     attr_reader :headers
 
-    #: Float?
     attr_reader :timeout
-    #: Float?
     attr_reader :connect_timeout
-    #: Float?
     attr_reader :read_timeout
 
-    #: Integer
     attr_reader :max_redirects
-    #: Integer
     attr_reader :auth_type
 
-    #: Integer?
     attr_reader :buffer_size
 
-    #: untyped
     attr_reader :upload_data
 
-    #: (String | Pathname)?
     attr_reader :cert_bundle_path
-    #: (String | Pathname)?
     attr_reader :cert_directory_path
 
-    #: String?
     attr_reader :cert_bundle
-    #: String?
     attr_reader :client_cert
-    #: String?
     attr_reader :client_key
-    #: String?
     attr_reader :ciphers
 
-    #: OpenSSL::X509::Store?
     attr_reader :cert_store
 
     # Defaults to a GET with no timeouts and unlimited redirects. Attributes may be given as
     # keywords; `action` and `multipart` are applied first since `upload_data=` depends on them.
     #
     # @param attributes [Hash] attribute values by name
-    #: (**untyped attributes) -> void
     def initialize(**attributes)
       attributes = Compat.rename_options(attributes)
       @action = :get
@@ -154,26 +103,22 @@ module Patron
     # and giving both to Request.new raises ArgumentError
 
     # @param path [String, Pathname, nil] the path to a PEM file of CA certificates (`CURLOPT_CAINFO`)
-    #: ((String | Pathname)? path) -> void
     def cert_bundle_path=(path)
       @cert_bundle_path = trusted_ca_source(TLSChecks.ca_path(:cert_bundle_path, path))
     end
 
     # @param path [String, Pathname, nil] the path to a directory of hashed CA certificates (`CURLOPT_CAPATH`)
-    #: ((String | Pathname)? path) -> void
     def cert_directory_path=(path)
       @cert_directory_path = trusted_ca_source(TLSChecks.ca_path(:cert_directory_path, path))
     end
 
     # @param pem [String, nil] the PEM text of one or more CA certificates (`CURLOPT_CAINFO_BLOB`)
-    #: (String? pem) -> void
     def cert_bundle=(pem)
       @cert_bundle = trusted_ca_source(TLSChecks.cert_bundle(pem))
     end
 
     # @param store [OpenSSL::X509::Store, nil] the store to verify every connection of the request with
     # @raise [TypeError] for anything but a store
-    #: (OpenSSL::X509::Store? store) -> void
     def cert_store=(store)
       TLSChecks.cert_store(store)
       @cert_bundle_path = @cert_directory_path = @cert_bundle = nil unless store.nil?
@@ -181,20 +126,17 @@ module Patron
     end
 
     # @param certificate [String, nil] PEM text, or PKCS#12 bytes with #ssl_cert_type "P12" (`CURLOPT_SSLCERT_BLOB`)
-    #: (String? certificate) -> void
     def client_cert=(certificate)
       @client_cert = TLSChecks.client_credential(:client_cert, certificate)
     end
 
     # @param key [String, nil] the PEM text of the private key (`CURLOPT_SSLKEY_BLOB`)
-    #: (String? key) -> void
     def client_key=(key)
       @client_key = TLSChecks.client_credential(:client_key, key)
     end
 
     # @api private
     # @raise [ArgumentError] when the attributes name the CAs to trust both ways
-    #: (Hash[Symbol, untyped] attributes) -> void
     def self.check_one_way_to_trust_cas(attributes)
       given = LIBCURL_CA_ATTRIBUTES.select { |name| attributes[name] }
       return if given.empty? || attributes[:cert_store].nil?
@@ -205,7 +147,6 @@ module Patron
     # Set the type of authentication to use for this request.
     #
     # @param type [String, Symbol, Integer] `:basic`, `:digest`, `:any`, or a `Request::Auth*` constant
-    #: (String | Symbol | Integer | nil type) -> void
     def auth_type=(type)
       @auth_type = case type
       in :basic | "basic" | nil then Request::AuthBasic
@@ -229,9 +170,8 @@ module Patron
     # request with a Patron::Error. Anything else is sent as its `to_s`.
     #
     # @param data [Hash, #to_path, #read, #to_s, nil]
-    #: (untyped data) -> void
     def upload_data=(data)
-      @upload_data = if data.is_a?(Hash) && !multipart
+      @upload_data = if Hash === data && !multipart
         Util.form_encode(data)
       else
         data
@@ -244,7 +184,6 @@ module Patron
     # raise an ArgumentError when given one. POST, PUT and PATCH require a body.
     #
     # @param action [Symbol, String]
-    #: (Symbol | String action) -> void
     def action=(action)
       name = action.to_s
       raise ArgumentError, "#{action.inspect} is not a valid HTTP verb" unless name.match?(ACTION_RE)
@@ -252,13 +191,11 @@ module Patron
     end
 
     # @param seconds [Numeric, nil] transfer timeout, fractional seconds allowed, 0 or nil to disable
-    #: ((Integer | Float)? seconds) -> void
     def timeout=(seconds)
       @timeout = validate_timeout(seconds)
     end
 
     # @param seconds [Numeric, nil] connect timeout, fractional seconds allowed, 0 or nil to disable
-    #: ((Integer | Float)? seconds) -> void
     def connect_timeout=(seconds)
       @connect_timeout = validate_timeout(seconds)
     end
@@ -270,7 +207,6 @@ module Patron
     #
     # @param seconds [#to_f, nil] fractional seconds allowed, nil for no limit
     # @raise [ArgumentError] when zero or negative
-    #: ((Integer | Float)? seconds) -> void
     def read_timeout=(seconds)
       return @read_timeout = nil if seconds.nil?
       raise ArgumentError, "Read timeout must be nil or a positive number of seconds" unless seconds.respond_to?(:to_f) && seconds.to_f > 0
@@ -278,20 +214,17 @@ module Patron
     end
 
     # @param count [Integer] -1 for unlimited, 0 to not follow redirects
-    #: (Integer count) -> void
     def max_redirects=(count)
       raise ArgumentError, "Max redirects must be a positive integer, 0 or -1" if count.to_i < -1
       @max_redirects = count.to_i
     end
 
-    # @param new_headers [Hash] replaces the headers set so far
     # Sets the headers to send. Names that differ only in case are one header, so the last of them
     # wins, under its own spelling - that is how a request header replaces a Session one. A CR, LF or
     # NUL in a name or a value raises an ArgumentError, since libcurl would send what follows a line
     # break as a header of its own.
     #
     # @param new_headers [Hash] header name => value, both turned into Strings with `to_s`
-    #: (Hash[untyped, untyped] new_headers) -> void
     def headers=(new_headers)
       raise ArgumentError, "Headers must be a hash" unless new_headers.is_a?(Hash)
       spellings = {}
@@ -308,7 +241,6 @@ module Patron
 
     # @param list [String, Array<String>, nil] the TLS cipher suites to allow, see Session#ciphers. An Array
     #   is joined with colons, as OpenSSL::SSL::SSLContext#ciphers= does
-    #: (String | Array[String] | nil list) -> void
     def ciphers=(list)
       list = list.join(":") if list.is_a?(Array)
       raise TypeError, "ciphers takes a String or an Array of Strings, not #{list.class}" unless list.nil? || list.is_a?(String)
@@ -316,38 +248,33 @@ module Patron
     end
 
     # @param size [Integer, nil] the receive buffer size libcurl should use, nil for its default
-    #: (Integer? size) -> void
     def buffer_size=(size)
       raise ArgumentError, "Buffer size must be a positive integer greater than 0 or nil" if !size.nil? && size.to_i < 1
       @buffer_size = size&.to_i
     end
 
     # @return [String, nil] the "user:password" pair for HTTP authentication, or nil when either is missing
-    #: -> String?
     def credentials
       return nil if username.nil? || password.nil?
       "#{username}:#{password}"
     end
 
     # @return [String] the HTTP verb in upper case
-    #: -> String
     def action_name = action.to_s.upcase
 
     # @return [Hash{Symbol => Object}] every attribute by name
-    #: -> Hash[Symbol, untyped]
     def to_h = ATTRIBUTES.to_h { |name| [name, public_send(name)] }
 
     # Secrets are left out, so that a Request in a log or an exception message does not give them away
-    SECRET_ATTRIBUTES = %i[password ssl_key_password client_key].freeze #: Array[Symbol]
+    SECRET_ATTRIBUTES = %i[password ssl_key_password client_key].freeze
     # Headers whose values are credentials
-    SECRET_HEADERS = %w[authorization proxy-authorization cookie].freeze #: Array[String]
+    SECRET_HEADERS = %w[authorization proxy-authorization cookie].freeze
     # Attributes holding a URL that may carry a user name and password
-    URL_ATTRIBUTES = %i[url base_url proxy].freeze #: Array[Symbol]
+    URL_ATTRIBUTES = %i[url base_url proxy].freeze
     REDACTED = '[REDACTED]'
     private_constant :SECRET_HEADERS, :URL_ATTRIBUTES, :REDACTED
 
     # @return [String] the attributes that are set, with the secrets among them redacted
-    #: -> String
     def inspect
       shown = to_h.filter_map do |name, value|
         next if value.nil?
@@ -359,7 +286,6 @@ module Patron
     # @api private
     # @return [String] the value as #inspect shows it, the secrets in it redacted: secret attributes as
     #   a whole, credential headers, and the password in a URL (or the user, when there is no password)
-    #: (Symbol name, untyped value) -> String
     def self.inspect_attribute(name, value)
       if SECRET_ATTRIBUTES.include?(name)
         REDACTED
@@ -377,21 +303,17 @@ module Patron
     end
 
     # @return [Boolean] whether the other request is configured identically
-    #: (Object other) -> bool
     def eql?(other)
-      other.is_a?(Request) && to_h == other.to_h
+      Request === other && to_h == other.to_h
     end
     alias == eql?
 
-    #: -> Integer
     def hash = to_h.hash
 
     # @return [Hash] every attribute, so that Marshal round-trips are complete
-    #: -> Hash[Symbol, untyped]
     def marshal_dump = to_h
 
     # @param attributes [Hash]
-    #: (Hash[Symbol, untyped] attributes) -> void
     def marshal_load(attributes)
       initialize(**attributes.compact.except(:progress_callback))
       @progress_callback = attributes[:progress_callback]
@@ -399,13 +321,11 @@ module Patron
 
     private
 
-    #: (untyped value) -> untyped
     def trusted_ca_source(value)
       @cert_store = nil unless value.nil?
       value
     end
 
-    #: ((Integer | Float)? seconds) -> Float?
     def validate_timeout(seconds)
       return nil if seconds.nil?
       raise ArgumentError, "Timeout must be a positive number" if seconds.to_f < 0

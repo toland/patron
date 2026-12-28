@@ -1,5 +1,4 @@
-# The Data classes, whose members rbs-inline can only type with comments Sorbet would take for
-# assertions
+# The Data classes, whose members YARD sees as a constant and nothing more
 
 module Patron
   module HeaderParser

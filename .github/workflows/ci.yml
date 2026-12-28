@@ -274,14 +274,16 @@ jobs:
       with:
         ruby-version: "3.4"
         bundler-cache: true
-    - name: sig/generated is up to date
-      run: bundle exec script/generate_rbs --check
+    - name: sig/generated and rbi/generated are up to date
+      run: bundle exec script/generate_types --check
     - name: RBS
       run: bundle exec rbs -I sig -r uri -r openssl -r pathname validate
     - name: Steep
       run: bundle exec steep check --severity-level=error
     - name: Sorbet
       run: bundle exec srb tc
+      env:
+        SRB_SKIP_GEM_RBIS: "1"
 
   fuzz:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository

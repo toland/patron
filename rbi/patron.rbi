@@ -1,9 +1,9 @@
 # typed: strict
 # frozen_string_literal: true
 
-# What Sorbet can not get from the RBS comments in lib/: the methods and constants of
+# What rbi/generated/patron.rbi can not say, as YARD can not: the methods and constants of
 # ext/patron/session_ext.c, the overloads, and the Data members. See sig/patron/ for the
-# same for RBS.
+# same for RBS
 
 module Patron
   sig { returns(String) }
@@ -110,7 +110,7 @@ module Patron
   end
 
   module HeaderParser
-    class SingleResponseHeaders
+    class SingleResponseHeaders < Data
       sig { returns(String) }
       def status_line; end
 
@@ -120,7 +120,7 @@ module Patron
   end
 
   class SSEClient
-    class Event
+    class Event < Data
       sig { returns(String) }
       def type; end
 

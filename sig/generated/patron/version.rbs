@@ -1,5 +1,0 @@
-# Generated from lib/patron/version.rb with RBS::Inline
-
-module Patron
-  VERSION: ::String
-end
