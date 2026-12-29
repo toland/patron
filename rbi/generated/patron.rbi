@@ -5,7 +5,7 @@
 module Patron
   include Patron::Compat::ResponseArguments
   USER_AGENT_STRING = T.let("Patron/Ruby-#{VERSION}-#{libcurl_version}".freeze, T.untyped)
-  VERSION = T.let("1.3.0", T.untyped)
+  VERSION = T.let("1.4.0", T.untyped)
 
   # _@return_ — the version of the gem
   sig { returns(String) }
