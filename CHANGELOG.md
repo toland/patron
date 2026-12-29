@@ -9,7 +9,8 @@
   request starts is
 * `Session#cancellation=` sets one for every request of the Session, the verb helpers included, the
   way `#timeout=` does. A request takes it when it is built, and a `cancellation:` of its own, `nil`
-  included, replaces it
+  included, replaces it. Changing it while a request is in flight raises `Patron::Error`, since that
+  request would go on with the old one; assigning the one already set is always fine
 * A Hash body and a Hash `:query` are encoded the same way now, whichever method takes them, and nest
   the way Rack does: `{ ids: [1, 2] }` is `ids%5B%5D=1&ids%5B%5D=2`, and a Hash inside a `#post` body is
   `a%5Bb%5D=1`. Before, an Array went out as its `inspect`, and so did a nested Hash given to `#post` or

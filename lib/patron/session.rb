@@ -351,10 +351,21 @@ module Patron
     #    Defaults to nil. See Request#cancellation= for what it gets asked and when
     attr_reader :cancellation
 
+    # Changing it while a request is in flight raises, since that request would go on with the old one.
+    # Assigning the one already set is fine at any time, and so is any assignment between requests.
+    #
     # @param cancellation [#canceled?, #call, nil]
     # @raise [ArgumentError] when it responds to neither
+    # @raise [Patron::Error] when a request is in flight, which keeps the one it was built with
     def cancellation=(cancellation)
-      @cancellation = Request.check_cancellation(cancellation)
+      Request.check_cancellation(cancellation)
+      # equal? rather than ==, so a restore in an ensure after a refused change does not raise again
+      return if cancellation.equal?(@cancellation)
+      if busy?
+        raise Patron::Error, "The cancellation of a Session cannot change while it performs a request, which " \
+                             "keeps the one it started with: cancel that one, or call #interrupt"
+      end
+      @cancellation = cancellation
     end
 
     # Create a new Session object for performing requests.

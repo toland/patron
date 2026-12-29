@@ -2244,6 +2244,11 @@ static void raise_into_waiting_owner(struct patron_session *s) {
  *
  * @return self
  */
+/* Whether a request is in flight on this Session, in any thread or fiber */
+static VALUE session_busy_p(VALUE self) {
+  return get_session(self)->busy ? Qtrue : Qfalse;
+}
+
 static VALUE session_interrupt(VALUE self) {
   struct patron_session *s = get_session(self);
 
@@ -2398,6 +2403,7 @@ void Init_session_ext(void) {
   rb_define_private_method(cSession, "set_cookie_file", session_set_cookie_file, 1);
   rb_define_private_method(cSession, "set_debug_io", session_set_debug_io, 1);
   rb_define_method(cSession, "interrupt", session_interrupt, 0);
+  rb_define_private_method(cSession, "busy?", session_busy_p, 0);
 
   rb_define_const(cRequest, "AuthBasic", LONG2NUM(CURLAUTH_BASIC));
   rb_define_const(cRequest, "AuthDigest", LONG2NUM(CURLAUTH_DIGEST));

@@ -194,12 +194,93 @@ describe "Cancelling a request", :session do
       }.to raise_error(Patron::Aborted)
     end
 
-    it "is taken when the request is built, so changing it leaves a request in flight alone", :timing do
-      session.cancellation = LateCancellation.new
-      swapper = Thread.new { sleep 0.2; session.cancellation = LateCancellation.new.tap(&:cancel!) }
+    it "is taken when the request is built" do
+      first = LateCancellation.new
+      session.cancellation = first
+      request = session.build_request(:get, "/test")
+      session.cancellation = LateCancellation.new.tap(&:cancel!)
+      expect(request.cancellation).to be(first)
+      expect(session.__send__(:handle_request, request).status).to eq(200)
+    end
+
+    it "refuses to change while a request is in flight, and keeps the old one", :timing do
+      first = LateCancellation.new
+      session.cancellation = first
+      refusal = nil
+      changer = Thread.new do
+        sleep 0.2
+        begin
+          session.cancellation = LateCancellation.new
+        rescue Patron::Error => e
+          refusal = e
+        end
+        session.cancellation = first # the one already set, so no error
+      end
       expect(session.get("/timeout?millis=600").status).to eq(200)
-      swapper.join
+      changer.join
+      expect(refusal&.message).to match(/cannot change while it performs a request.*#interrupt/)
+      expect(session.cancellation).to be(first)
+
+      replacement = LateCancellation.new
+      session.cancellation = replacement
+      expect(session.cancellation).to be(replacement)
+    end
+
+    it "compares with equal?, so an object that is only == still counts as a change" do
+      held, lookalike = LateCancellation.new, LateCancellation.new
+      [held, lookalike].each { |c| def c.==(_) = true }
+      session.cancellation = held
+      expect {
+        session.get_stream("/slow-chunks?count=3&delay=0.1") { |_| session.cancellation = lookalike }
+      }.to raise_error(Patron::Error, /cannot change/)
+      expect(session.cancellation).to be(held)
+    end
+
+    it "refuses inside a stream block, and an ensure that restores the old one does not raise again" do
+      outer = LateCancellation.new
+      session.cancellation = outer
+      expect {
+        session.get_stream("/slow-chunks?count=3&delay=0.1") do |stream|
+          stream.read(1)
+          begin
+            session.cancellation = LateCancellation.new
+          ensure
+            session.cancellation = outer
+          end
+        end
+      }.to raise_error(Patron::Error, /cannot change/)
+      expect(session.cancellation).to be(outer)
+    end
+
+    it "is free to change once a stream block has raised" do
+      session.cancellation = LateCancellation.new
+      expect {
+        session.get_stream("/slow-chunks?count=3&delay=0.1") { |stream| stream.read(1); raise IOError, "consumer broke" }
+      }.to raise_error(IOError, "consumer broke")
+      session.cancellation = nil
+      expect(session.cancellation).to be_nil
+    end
+
+    it "is free to change once a request has been canceled" do
+      session.cancellation = LateCancellation.new.tap(&:cancel!)
       expect { session.get("/test") }.to raise_error(Patron::Aborted)
+      session.cancellation = nil
+      expect(session.get("/test").status).to eq(200)
+    end
+
+    it "refuses a change from another fiber under a Fiber scheduler", :fibers do
+      session.cancellation = LateCancellation.new
+      refusal = nil
+      Async do |task|
+        task.async do
+          sleep 0.1
+          session.cancellation = LateCancellation.new
+        rescue Patron::Error => e
+          refusal = e
+        end
+        expect(session.get("/timeout?millis=400").status).to eq(200)
+      end.wait
+      expect(refusal).to be_a(Patron::Error)
     end
 
     it "is shared by a copy of the Session, and shown by inspect" do
