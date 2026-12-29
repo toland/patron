@@ -1,5 +1,7 @@
 ### Unreleased
 
+### 1.4.0
+
 * `cancellation:` cancels one request, where `Session#interrupt` cancels whatever the Session is doing
   at the time. Give `#request`, `#stream`, `#get_stream` or `#build_request` an object with `canceled?`
   (as `Concurrent::Cancellation` from concurrent-ruby-edge has) or a callable. A request canceled in
