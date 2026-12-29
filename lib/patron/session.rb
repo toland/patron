@@ -345,6 +345,29 @@ module Patron
     #    request with Patron::Aborted.
     attr_accessor :progress_callback
 
+    # @return [#canceled?, #call, nil] what may cancel the requests of this Session, taken by every request
+    #    as it is built, so a request in flight keeps the one it started with. A `cancellation:` given to one
+    #    request, nil included, replaces it for that request. A copy made with #dup or #clone shares it.
+    #    Defaults to nil. See Request#cancellation= for what it gets asked and when
+    attr_reader :cancellation
+
+    # Changing it while a request is in flight raises, since that request would go on with the old one.
+    # Assigning the one already set is fine at any time, and so is any assignment between requests.
+    #
+    # @param cancellation [#canceled?, #call, nil]
+    # @raise [ArgumentError] when it responds to neither
+    # @raise [Patron::Error] when a request is in flight, which keeps the one it was built with
+    def cancellation=(cancellation)
+      Request.check_cancellation(cancellation)
+      # equal? rather than ==, so a restore in an ensure after a refused change does not raise again
+      return if cancellation.equal?(@cancellation)
+      if busy?
+        raise Patron::Error, "The cancellation of a Session cannot change while it performs a request, which " \
+                             "keeps the one it started with: cancel that one, or call #interrupt"
+      end
+      @cancellation = cancellation
+    end
+
     # Create a new Session object for performing requests.
     #
     # @param options [Hash] the writable attributes of the Session, by name
@@ -644,7 +667,8 @@ module Patron
     # @param url[String] the URL for the request
     # @param headers[Hash] headers to send along with the request
     # @param options[Hash] any additional Request attributes, plus `:data`, `:file`, `:multipart` and `:query`.
-    #   `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=)
+    #   `:data` may be a Hash, a String, or an object responding to #to_path or #read (see Request#upload_data=).
+    #   `:cancellation` replaces #cancellation for this one request (see Request#cancellation=)
     # @see Patron::Request
     # @return [Patron::Response]
     def request(action, url, headers = {}, *positional, **options)
@@ -732,7 +756,7 @@ module Patron
       force_ipv4 max_redirects username password proxy proxy_type no_proxy auth_type insecure ssl_version http_version
       cert_bundle_path ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
       download_byte_limit progress_callback read_timeout cert_directory_path verify_hostname client_cert client_key
-      cert_bundle cert_store ciphers
+      cert_bundle cert_store ciphers cancellation
     ].freeze
     private_constant :REQUEST_ATTRIBUTES_FROM_SESSION
 

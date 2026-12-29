@@ -93,6 +93,9 @@ module Patron
     sig { returns(T.nilable([Integer, Integer, T::Hash[Symbol, Float], T::Boolean, String])) }
     def transfer_finish; end
 
+    sig { returns(T::Boolean) }
+    def busy?; end
+
     sig { params(path: String).void }
     def set_cookie_file(path); end
 

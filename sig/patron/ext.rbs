@@ -61,6 +61,8 @@ module Patron
     # downloaded and uploaded bytes, timings, whether the body was complete, and the trailer data
     def transfer_finish: () -> [Integer, Integer, Hash[Symbol, Float], bool, String]?
 
+    def busy?: () -> bool
+
     def set_cookie_file: (String path) -> void
     def set_debug_io: (untyped io) -> void
   end
