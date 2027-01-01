@@ -1,6 +1,7 @@
 # typed: true
 # frozen_string_literal: true
 
+require 'ipaddr'
 require 'patron/util'
 require 'patron/tls_checks'
 
@@ -18,7 +19,7 @@ module Patron
       ignore_content_length buffer_size download_byte_limit progress_callback
       automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
       upload_data file_name multipart read_timeout cert_directory_path verify_hostname client_cert client_key
-      cert_bundle cert_store ciphers cancellation
+      cert_bundle cert_store ciphers cancellation connect_to
     ].freeze
 
     # The two ways to name the CAs to trust, see Session#cert_store
@@ -26,6 +27,9 @@ module Patron
 
     # Any HTTP token works as a verb; the ones libcurl does not know natively are sent as custom requests
     ACTION_RE = /\A[A-Za-z][A-Za-z0-9-]*\z/
+
+    CONNECT_TO_HOST_RE = /\A(?:\[[\h:.]+\]|[^\s:\[\]\/@\0]+):\d{1,5}\z/
+    private_constant :CONNECT_TO_HOST_RE
 
     # Attributes without validation of their own
 
@@ -76,6 +80,9 @@ module Patron
 
     # @return [#canceled?, #call, nil] see #cancellation=
     attr_reader :cancellation
+
+    # @return [Hash{String => String}, nil] see Session#connect_to
+    attr_reader :connect_to
 
     # Defaults to a GET with no timeouts and unlimited redirects. Attributes may be given as
     # keywords; `action` and `multipart` are applied first since `upload_data=` depends on them.
@@ -244,6 +251,51 @@ module Patron
         raise ArgumentError, "A cancellation must respond to #canceled? or #call, got #{cancellation.inspect}"
       end
       cancellation
+    end
+
+    # @param addresses [Hash{String => String}, nil] "host:port" => IP address, see Session#connect_to
+    # @raise [ArgumentError] when a key has no port, or a value is not an IP address
+    def connect_to=(addresses)
+      @connect_to = Request.check_connect_to(addresses)
+    end
+
+    # @api private
+    # @param addresses [Object]
+    # @return [Hash{String => String}, nil] a frozen copy
+    # @raise [ArgumentError] when a key has no port, or a value is not an IP address
+    def self.check_connect_to(addresses)
+      return if addresses.nil?
+      raise ArgumentError, "connect_to must be a Hash of \"host:port\" => IP address" unless addresses.is_a?(Hash)
+
+      # libcurl skips an entry it has no use for and does a lookup instead, so be strict here
+      addresses.to_h do |host_and_port, address|
+        unless host_and_port.to_s.match?(CONNECT_TO_HOST_RE)
+          raise ArgumentError, "connect_to needs \"host:port\", got #{host_and_port.inspect}"
+        end
+        [host_and_port.to_s.dup.freeze, Request.ip_address(address).freeze]
+      end.freeze
+    end
+
+    # @api private
+    # @param address [Object]
+    # @return [String] the address as libcurl takes it
+    # @raise [ArgumentError] when it is not the IP address of one host
+    def self.ip_address(address)
+      raise ArgumentError if address.to_s.match?(%r{[/%\s]}) # IPAddr also takes networks and zones
+      ip = IPAddr.new(address.to_s)
+      ip.ipv6? ? "[#{ip}]" : ip.to_s
+    rescue ArgumentError
+      raise ArgumentError, "connect_to needs an IP address to connect to, got #{address.inspect}"
+    end
+
+    # @return [Array<String>, nil] #connect_to the way CURLOPT_CONNECT_TO wants it
+    def connect_to_entries
+      connect_to&.flat_map do |host_and_port, address|
+        host, _, port = host_and_port.rpartition(":")
+        # "example.com." is the same host, but whether libcurl thinks so depends on its version
+        hosts = host.start_with?("[") ? [host] : [host.delete_suffix("."), "#{host.delete_suffix(".")}."]
+        hosts.map { |name| "#{name}:#{port}:#{address}:" }
+      end
     end
 
     # @param count [Integer] -1 for unlimited, 0 to not follow redirects

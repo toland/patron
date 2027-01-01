@@ -121,6 +121,16 @@ sess.proxy = "http://proxy.internal:3128"
 sess.no_proxy = "localhost,.internal"
 ```
 
+If you request URLs that other people give you, you probably check that they do not lead into your own
+network. libcurl does its own lookup after that, which can give a different address than the one you have
+checked. `connect_to` has it use yours, while the `Host` header and the certificate check stay with the name:
+
+```ruby
+address = public_address_of("example.com") # your check
+sess.max_redirects = 0 # the next location needs a check too
+sess.request(:get, "https://example.com/a.png", {}, connect_to: { "example.com:443" => address })
+```
+
 A request body can be a String, a File (uploaded straight from disk by libcurl) or anything that
 responds to `readpartial` or `read`, which is streamed. With `readpartial` a pipe or a socket goes out
 as soon as something is written to it. A body without a `size` goes out with chunked transfer-encoding,

@@ -97,7 +97,7 @@ static VALUE hHTTPVersions;
   X(progress_callback) X(automatic_content_encoding) X(force_ipv4) \
   X(upload_data) X(file_name) X(multipart) X(read_timeout) X(verify_hostname) \
   X(cert_directory_path) X(client_cert) X(client_key) X(cert_bundle) X(cert_store) X(ciphers) \
-  X(cancellation)
+  X(cancellation) X(connect_to_entries)
 
 #define DECLARE_ID(name) static ID id_##name;
 REQUEST_ATTRIBUTES(DECLARE_ID)
@@ -127,6 +127,7 @@ struct patron_session {
   CURL *easy;
   curl_mime *mime;
   struct curl_slist *headers;
+  struct curl_slist *connect_to;
   FILE *request_body_file;
   curl_off_t request_content_length;  /* from a Content-Length request header, or -1 */
   int request_transfer_encoding;      /* whether the request headers carry a Transfer-Encoding */
@@ -194,6 +195,7 @@ static void session_free(void *ptr) {
   }
   if (s->mime) curl_mime_free(s->mime);
   if (s->headers) curl_slist_free_all(s->headers);
+  if (s->connect_to) curl_slist_free_all(s->connect_to);
   if (s->request_body_file) fclose(s->request_body_file);
   if (s->default_multi) curl_multi_cleanup(s->default_multi);
   if (s->store_multi) curl_multi_cleanup(s->store_multi);
@@ -1455,6 +1457,20 @@ static void set_options_from_request(struct patron_session *s, VALUE request) {
   value = request_attr(request, id_no_proxy);
   if (!NIL_P(value)) set_string_option(s, CURLOPT_NOPROXY, value, 0);
 
+  /* Not CURLOPT_RESOLVE: its entries end up in the DNS cache, which outlives the request, and a connection
+   * that is open already gets reused whatever they say. libcurl compares this one before it reuses any */
+  value = request_attr(request, id_connect_to_entries);
+  if (!NIL_P(value)) {
+    Check_Type(value, T_ARRAY);
+    for (long i = 0; i < RARRAY_LEN(value); i++) {
+      VALUE entry = rb_ary_entry(value, i);
+      struct curl_slist *list = curl_slist_append(s->connect_to, StringValueCStr(entry));
+      if (!list) rb_memerror();
+      s->connect_to = list;
+    }
+    setopt_or_raise(easy, CURLOPT_CONNECT_TO, s->connect_to);
+  }
+
   value = request_attr(request, id_credentials);
   if (RTEST(value)) {
     setopt_or_raise(easy, CURLOPT_HTTPAUTH, NUM2LONG(request_attr(request, id_auth_type)));
@@ -1917,6 +1933,10 @@ static VALUE cleanup(VALUE self) {
   if (s->headers) {
     curl_slist_free_all(s->headers);
     s->headers = NULL;
+  }
+  if (s->connect_to) {
+    curl_slist_free_all(s->connect_to);
+    s->connect_to = NULL;
   }
   if (s->request_body_file) {
     fclose(s->request_body_file);

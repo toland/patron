@@ -1,5 +1,9 @@
 ### Unreleased
 
+* `Session#connect_to=` (and the `connect_to:` request option) gives the IP address to connect to for a host and port, in
+  place of a DNS lookup. The `Host` header, SNI and the certificate check keep using the name from the URL. With it, an
+  address that was checked before the request is the one that gets connected to, and DNS rebinding has nothing to work with
+
 ### 1.4.0
 
 * `cancellation:` cancels one request, where `Session#interrupt` cancels whatever the Session is doing
