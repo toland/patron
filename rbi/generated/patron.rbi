@@ -5,7 +5,7 @@
 module Patron
   include Patron::Compat::ResponseArguments
   USER_AGENT_STRING = T.let("Patron/Ruby-#{VERSION}-#{libcurl_version}".freeze, T.untyped)
-  VERSION = T.let("1.3.0", T.untyped)
+  VERSION = T.let("1.4.0", T.untyped)
 
   # _@return_ — the version of the gem
   sig { returns(String) }
@@ -334,10 +334,11 @@ module Patron
   ignore_content_length buffer_size download_byte_limit progress_callback
   automatic_content_encoding force_ipv4 low_speed_time low_speed_limit
   upload_data file_name multipart read_timeout cert_directory_path verify_hostname client_cert client_key
-  cert_bundle cert_store ciphers cancellation
+  cert_bundle cert_store ciphers cancellation connect_to
 ].freeze, T.untyped)
     LIBCURL_CA_ATTRIBUTES = T.let(%i[cert_bundle_path cert_directory_path cert_bundle].freeze, T.untyped)
     ACTION_RE = T.let(/\A[A-Za-z][A-Za-z0-9-]*\z/, T.untyped)
+    CONNECT_TO_HOST_RE = T.let(/\A(?:\[[\h:.]+\]|[^\s:\[\]\/@\0]+):\d{1,5}\z/, T.untyped)
     SECRET_ATTRIBUTES = T.let(%i[password ssl_key_password client_key].freeze, T.untyped)
     SECRET_HEADERS = T.let(%w[authorization proxy-authorization cookie].freeze, T.untyped)
     URL_ATTRIBUTES = T.let(%i[url base_url proxy].freeze, T.untyped)
@@ -358,6 +359,22 @@ module Patron
     # _@return_ — the cancellation
     sig { params(cancellation: T.untyped).returns(T.untyped) }
     def self.check_cancellation(cancellation); end
+
+    # _@param_ `addresses`
+    # 
+    # _@return_ — a frozen copy
+    sig { params(addresses: T.untyped).returns(T.nilable(T::Hash[String, String])) }
+    def self.check_connect_to(addresses); end
+
+    # _@param_ `address`
+    # 
+    # _@return_ — the address as libcurl takes it
+    sig { params(address: T.untyped).returns(String) }
+    def self.ip_address(address); end
+
+    # _@return_ — #connect_to the way CURLOPT_CONNECT_TO wants it
+    sig { returns(T.nilable(T::Array[String])) }
+    def connect_to_entries; end
 
     # _@return_ — the "user:password" pair for HTTP authentication, or nil when either is missing
     sig { returns(T.nilable(String)) }
@@ -686,6 +703,14 @@ module Patron
     # _@return_ — see #cancellation=
     sig { params(value: T.untyped).returns(T.untyped) }
     def cancellation=(value); end
+
+    # _@return_ — see Session#connect_to
+    sig { returns(T.nilable(T::Hash[String, String])) }
+    def connect_to; end
+
+    # _@return_ — see Session#connect_to
+    sig { params(value: T.nilable(T::Hash[String, String])).returns(T.nilable(T::Hash[String, String])) }
+    def connect_to=(value); end
   end
 
   # This class represents multiple request/response transactions with an HTTP
@@ -704,7 +729,7 @@ module Patron
   force_ipv4 max_redirects username password proxy proxy_type no_proxy auth_type insecure ssl_version http_version
   cert_bundle_path ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
   download_byte_limit progress_callback read_timeout cert_directory_path verify_hostname client_cert client_key
-  cert_bundle cert_store ciphers cancellation
+  cert_bundle cert_store ciphers cancellation connect_to
 ].freeze, T.untyped)
     CA_OPTIONS = T.let([*Request::LIBCURL_CA_ATTRIBUTES, :cert_store].freeze, T.untyped)
 
@@ -1179,6 +1204,14 @@ module Patron
     # an empty String uses the proxy for every host whatever the environment says
     sig { params(value: T.nilable(String)).returns(T.nilable(String)) }
     def no_proxy=(value); end
+
+    # _@return_ — see #connect_to=
+    sig { returns(T.nilable(T::Hash[String, String])) }
+    def connect_to; end
+
+    # _@return_ — see #connect_to=
+    sig { params(value: T.nilable(T::Hash[String, String])).returns(T.nilable(T::Hash[String, String])) }
+    def connect_to=(value); end
 
     # _@return_ — headers used in all requests.
     sig { returns(T::Hash[T.untyped, T.untyped]) }

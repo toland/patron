@@ -66,6 +66,25 @@ module Patron
     #   an empty String uses the proxy for every host whatever the environment says
     attr_accessor :no_proxy
 
+    # @return [Hash{String => String}, nil] see #connect_to=
+    attr_reader :connect_to
+
+    # Sets the addresses to connect to, instead of looking up the hosts. The URL keeps the name, and so do
+    # the `Host` header, SNI and the certificate check. This is for when the address has been checked, or
+    # chosen, before the request: the lookup libcurl does can give a different one than yours did.
+    #
+    # A host and port which are not in here are looked up as usual, the ones a redirect leads to included,
+    # so set #max_redirects to 0 when that matters. With a #proxy, the proxy is asked for a tunnel to the address.
+    #
+    # @example
+    #   session.connect_to = { "example.com:443" => "93.184.216.34" }
+    #
+    # @param addresses [Hash{String => String}, nil] "host:port" => IP address (`CURLOPT_CONNECT_TO`)
+    # @raise [ArgumentError] when a key has no port, or a value is not an IP address
+    def connect_to=(addresses)
+      @connect_to = Request.check_connect_to(addresses)
+    end
+
     # @return [Hash] headers used in all requests.
     attr_accessor :headers
 
@@ -756,7 +775,7 @@ module Patron
       force_ipv4 max_redirects username password proxy proxy_type no_proxy auth_type insecure ssl_version http_version
       cert_bundle_path ssl_cert ssl_cert_type ssl_key ssl_key_password ignore_content_length buffer_size
       download_byte_limit progress_callback read_timeout cert_directory_path verify_hostname client_cert client_key
-      cert_bundle cert_store ciphers cancellation
+      cert_bundle cert_store ciphers cancellation connect_to
     ].freeze
     private_constant :REQUEST_ATTRIBUTES_FROM_SESSION
 

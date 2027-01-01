@@ -284,6 +284,7 @@ module Patron
     ATTRIBUTES: untyped
     LIBCURL_CA_ATTRIBUTES: untyped
     ACTION_RE: untyped
+    CONNECT_TO_HOST_RE: untyped
     SECRET_ATTRIBUTES: untyped
     SECRET_HEADERS: untyped
     URL_ATTRIBUTES: untyped
@@ -301,6 +302,19 @@ module Patron
     # 
     # _@return_ — the cancellation
     def self.check_cancellation: (untyped cancellation) -> untyped
+
+    # _@param_ `addresses`
+    # 
+    # _@return_ — a frozen copy
+    def self.check_connect_to: (untyped addresses) -> ::Hash[String, String]?
+
+    # _@param_ `address`
+    # 
+    # _@return_ — the address as libcurl takes it
+    def self.ip_address: (untyped address) -> String
+
+    # _@return_ — #connect_to the way CURLOPT_CONNECT_TO wants it
+    def connect_to_entries: () -> ::Array[String]?
 
     # _@return_ — the "user:password" pair for HTTP authentication, or nil when either is missing
     def credentials: () -> String?
@@ -434,6 +448,9 @@ module Patron
 
     # _@return_ — see #cancellation=
     attr_accessor cancellation: untyped
+
+    # _@return_ — see Session#connect_to
+    attr_accessor connect_to: ::Hash[String, String]?
   end
 
   # This class represents multiple request/response transactions with an HTTP
@@ -806,6 +823,9 @@ module Patron
     # default, has libcurl read NO_PROXY or no_proxy from the environment, even for a proxy set here;
     # an empty String uses the proxy for every host whatever the environment says
     attr_accessor no_proxy: String?
+
+    # _@return_ — see #connect_to=
+    attr_accessor connect_to: ::Hash[String, String]?
 
     # _@return_ — headers used in all requests.
     attr_accessor headers: ::Hash[untyped, untyped]
